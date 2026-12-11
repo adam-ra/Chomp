@@ -1,0 +1,91 @@
+#pragma once
+
+#include <juce_audio_basics/juce_audio_basics.h>
+#include <atomic>
+#include <array>
+
+#include "Parameters.h"
+#include "Resampler.h"
+#include "SampleData.h"
+
+// Plain snapshot of the parameter values, read once per block by the processor.
+struct EngineParams
+{
+    float startNorm = 0.0f, endNorm = 1.0f;
+    float fadeInMs = 0.0f, fadeOutMs = 0.0f;
+    float fadeInCurve = 0.0f, fadeOutCurve = 0.0f;
+    int coarse = 0;
+    float fineCents = 0.0f;
+    float gainDb = 0.0f;
+    float velocitySens = 1.0f;
+    int maxVoices = 1;
+    chomp::param::TriggerMode trigger = chomp::param::TriggerMode::oneShot;
+    float releaseMs = 20.0f;
+    bool keyTrack = true;
+    int rootNote = 60;
+};
+
+// Voice handling and rendering. Everything here runs on the audio thread and
+// must not allocate, lock or do I/O.
+//
+// Polyphony: `maxVoices` audible voices (1 = mono choke). The voice array is
+// larger than that so a stolen voice can fade out over a few ms while the new
+// one starts: that short fade is what prevents clicks when notes cut each other.
+class SamplerEngine
+{
+public:
+    static constexpr int numVoiceSlots = 16;
+    static constexpr double chokeMs = 5.0;        // fade applied to stolen voices
+    static constexpr double minEdgeFadeMs = 0.5;  // always-on anti-click fade at region edges
+    static constexpr double minRegionMs = 1.0;
+
+    void prepare (double hostSampleRate, int maxBlockSize);
+    void reset();
+
+    void process (juce::AudioBuffer<float>& output, const juce::MidiBuffer& midi,
+                  const EngineParams& params, const SampleData::Ptr& sample);
+
+    // Normalised position (0..1) of the most recent sounding voice, or -1. For the GUI.
+    double getDisplayPosition() const noexcept { return displayPosition.load (std::memory_order_relaxed); }
+
+    // Exposed for tests and the GUI so drawing matches what you hear.
+    static float fadeInGain (float x, float curve) noexcept;
+    static float fadeOutGain (float x, float curve) noexcept;
+
+private:
+    struct Voice
+    {
+        SampleData::Ptr sample;
+        bool active = false;
+        bool choking = false;
+        bool releasing = false;
+        int note = -1;
+        float velocityGain = 1.0f;
+        double position = 0.0;     // in source frames
+        double regionStart = 0.0;  // latched at note-on
+        double increment = 1.0;
+        float chokeGain = 1.0f, chokeStep = 0.0f;
+        float releaseGain = 1.0f, releaseStep = 0.0f;
+        float lastFade = 0.0f;     // fade envelope at the previous frame
+        float frozenFade = 0.0f;   // envelope held while fading out past a moved end marker
+        bool pastEnd = false;
+        bool inFadeOut = false;    // previous frame was inside the fade-out zone
+        juce::uint64 age = 0;
+    };
+
+    void handleMidi (const juce::MidiMessage& m, const EngineParams& params, const SampleData::Ptr& sample);
+    void startNote (int note, float velocity, const EngineParams& params, const SampleData::Ptr& sample);
+    void stopNote (int note, const EngineParams& params);
+    void chokeAll();
+    void render (juce::AudioBuffer<float>& out, int startSample, int numSamples, const EngineParams& params);
+    void renderVoice (Voice& v, juce::AudioBuffer<float>& out, int startSample, int numSamples, const EngineParams& params);
+    void updateIncrement (Voice& v, const EngineParams& params) const noexcept;
+    static void stopVoice (Voice& v) noexcept;
+
+    std::array<Voice, numVoiceSlots> voices;
+    SincResampler resampler;
+    juce::SmoothedValue<float> outputGain { 1.0f };
+    double hostRate = 44100.0;
+    juce::uint64 noteCounter = 0;
+    std::atomic<double> displayPosition { -1.0 };
+};

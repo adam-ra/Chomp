@@ -1,0 +1,29 @@
+# Chomp
+
+A small sampler for carving one-shots out of longer recordings: a hi-hat from a loop, a vocal chop
+from a take. Load a sample, drag the start and end markers, shape the fades, play.
+
+- Sample start and end, fade in and fade out with adjustable curves, all automatable from the DAW
+- Waveform view with draggable markers and fade handles, zoom with the scroll wheel or pinch
+- Coarse and fine tuning with windowed-sinc resampling, optional key tracking
+- 1 to 8 voices (1 = mono choke, click-free), one-shot or gate trigger
+- The sample is saved inside your project, so it reopens even if the file has moved
+
+VST3 and AU on macOS. Built with [JUCE](https://juce.com).
+
+## Building
+
+Requirements: macOS 12+, Xcode (or the Command Line Tools), CMake 3.25+, Ninja.
+
+```bash
+git clone <this repo> && cd Chomp
+cmake --preset ci              # fetches JUCE 9.0.7 from GitHub
+cmake --build build/ci
+```
+
+If you already have a JUCE checkout at `~/workspace/JUCE`, use `cmake --preset dev` instead.
+The plugin is copied into `~/Library/Audio/Plug-Ins/` after each build.
+
+## Licence
+
+AGPLv3. See [LICENSE](LICENSE).

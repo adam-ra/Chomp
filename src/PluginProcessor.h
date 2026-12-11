@@ -1,0 +1,84 @@
+#pragma once
+
+#include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_audio_formats/juce_audio_formats.h>
+
+#include "Parameters.h"
+#include "SampleData.h"
+#include "SamplerEngine.h"
+
+class ChompProcessor final : public juce::AudioProcessor,
+                             private juce::Timer
+{
+public:
+    ChompProcessor();
+    ~ChompProcessor() override;
+
+    void prepareToPlay (double sampleRate, int samplesPerBlock) override;
+    void releaseResources() override {}
+    bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
+    void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    using AudioProcessor::processBlock;
+
+    juce::AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override { return true; }
+
+    const juce::String getName() const override { return JucePlugin_Name; }
+    bool acceptsMidi() const override { return true; }
+    bool producesMidi() const override { return false; }
+    bool isMidiEffect() const override { return false; }
+    double getTailLengthSeconds() const override { return 0.0; }
+
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return {}; }
+    void changeProgramName (int, const juce::String&) override {}
+
+    void getStateInformation (juce::MemoryBlock& destData) override;
+    void setStateInformation (const void* data, int sizeInBytes) override;
+
+    // --- message-thread API for the editor --------------------------------
+    bool loadSampleFromFile (const juce::File& file);
+    SampleData::Ptr getSample() const;
+    juce::AudioProcessorValueTreeState& getState() noexcept { return apvts; }
+    double getPlayheadPosition() const noexcept { return engine.getDisplayPosition(); }
+    juce::AudioFormatManager& getFormatManager() noexcept { return formatManager; }
+
+private:
+    void timerCallback() override;
+    void setSample (SampleData::Ptr newSample);
+    EngineParams readParams() const noexcept;
+
+    juce::AudioProcessorValueTreeState apvts;
+
+    struct RawParams
+    {
+        std::atomic<float>* start = nullptr;
+        std::atomic<float>* end = nullptr;
+        std::atomic<float>* fadeIn = nullptr;
+        std::atomic<float>* fadeInCurve = nullptr;
+        std::atomic<float>* fadeOut = nullptr;
+        std::atomic<float>* fadeOutCurve = nullptr;
+        std::atomic<float>* coarse = nullptr;
+        std::atomic<float>* fine = nullptr;
+        std::atomic<float>* gain = nullptr;
+        std::atomic<float>* velocity = nullptr;
+        std::atomic<float>* voices = nullptr;
+        std::atomic<float>* trigger = nullptr;
+        std::atomic<float>* release = nullptr;
+        std::atomic<float>* keyTrack = nullptr;
+        std::atomic<float>* rootNote = nullptr;
+    } raw;
+
+    SamplerEngine engine;
+    juce::AudioFormatManager formatManager;
+
+    // Sample hand-over between threads (see SampleData.h).
+    juce::SpinLock sampleLock;
+    SampleData::Ptr currentSample;              // guarded by sampleLock
+    SampleData::Ptr audioThreadSample;          // audio thread only
+    juce::ReferenceCountedArray<SampleData> samplePool; // message thread only
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ChompProcessor)
+};

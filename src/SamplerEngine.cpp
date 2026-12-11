@@ -1,0 +1,301 @@
+#include "SamplerEngine.h"
+
+#include <cmath>
+
+using chomp::param::TriggerMode;
+
+void SamplerEngine::prepare (double hostSampleRate, int)
+{
+    hostRate = hostSampleRate;
+    outputGain.reset (hostSampleRate, 0.02);
+    reset();
+}
+
+void SamplerEngine::reset()
+{
+    for (auto& v : voices)
+        stopVoice (v);
+    displayPosition.store (-1.0);
+}
+
+// x in [0, 1] = progress through the fade. curve in [-1, 1]:
+// 0 = linear, positive = gentle start / steep finish, negative = steep start / gentle finish.
+float SamplerEngine::fadeInGain (float x, float curve) noexcept
+{
+    const auto e = std::exp2 (curve * 3.0f);
+    return std::pow (juce::jlimit (0.0f, 1.0f, x), e);
+}
+
+float SamplerEngine::fadeOutGain (float x, float curve) noexcept
+{
+    // x = progress through the fade-out (0 = fade begins, 1 = silence)
+    const auto e = std::exp2 (curve * 3.0f);
+    return 1.0f - std::pow (juce::jlimit (0.0f, 1.0f, x), e);
+}
+
+void SamplerEngine::stopVoice (Voice& v) noexcept
+{
+    v.active = false;
+    v.choking = false;
+    v.releasing = false;
+    v.pastEnd = false;
+    v.inFadeOut = false;
+    v.lastFade = 0.0f;
+    v.frozenFade = 0.0f;
+    v.note = -1;
+    // Dropping the reference here is safe: the processor's pool still holds the
+    // sample, so this never triggers a deallocation on the audio thread.
+    v.sample = nullptr;
+}
+
+void SamplerEngine::process (juce::AudioBuffer<float>& output, const juce::MidiBuffer& midi,
+                             const EngineParams& params, const SampleData::Ptr& sample)
+{
+    output.clear();
+    outputGain.setTargetValue (juce::Decibels::decibelsToGain (params.gainDb, -100.0f));
+
+    for (auto& v : voices)
+        if (v.active)
+            updateIncrement (v, params);
+
+    int cursor = 0;
+    const int total = output.getNumSamples();
+
+    // Sample-accurate MIDI: render up to each event, then apply it.
+    for (const auto metadata : midi)
+    {
+        const auto when = juce::jlimit (0, total, metadata.samplePosition);
+        if (when > cursor)
+        {
+            render (output, cursor, when - cursor, params);
+            cursor = when;
+        }
+        handleMidi (metadata.getMessage(), params, sample);
+    }
+
+    if (cursor < total)
+        render (output, cursor, total - cursor, params);
+
+    outputGain.applyGain (output, total);
+
+    // Publish the newest sounding voice's position for the playhead.
+    const Voice* newest = nullptr;
+    for (const auto& v : voices)
+        if (v.active && ! v.choking && (newest == nullptr || v.age > newest->age))
+            newest = &v;
+
+    displayPosition.store (newest != nullptr && newest->sample != nullptr
+                               ? newest->position / juce::jmax (1, newest->sample->getLength() - 1)
+                               : -1.0,
+                           std::memory_order_relaxed);
+}
+
+void SamplerEngine::handleMidi (const juce::MidiMessage& m, const EngineParams& params, const SampleData::Ptr& sample)
+{
+    if (m.isNoteOn())
+        startNote (m.getNoteNumber(), m.getFloatVelocity(), params, sample);
+    else if (m.isNoteOff())
+        stopNote (m.getNoteNumber(), params);
+    else if (m.isAllNotesOff() || m.isAllSoundOff())
+        chokeAll();
+}
+
+void SamplerEngine::startNote (int note, float velocity, const EngineParams& params, const SampleData::Ptr& sample)
+{
+    if (sample == nullptr || sample->getLength() < 2)
+        return;
+
+    // Make room: choke the oldest sounding voices beyond the polyphony limit.
+    auto sounding = [this] { int n = 0; for (auto& v : voices) n += (v.active && ! v.choking) ? 1 : 0; return n; };
+
+    const auto chokeStep = (float) (1.0 / juce::jmax (1.0, chokeMs * 0.001 * hostRate));
+
+    while (sounding() >= juce::jmax (1, params.maxVoices))
+    {
+        Voice* oldest = nullptr;
+        for (auto& v : voices)
+            if (v.active && ! v.choking && (oldest == nullptr || v.age < oldest->age))
+                oldest = &v;
+        if (oldest == nullptr)
+            break;
+        oldest->choking = true;
+        oldest->chokeStep = chokeStep;
+    }
+
+    // Find a free slot; if every slot is busy (only possible with many choking
+    // voices), hard-steal the oldest choking one. It is nearly silent already.
+    Voice* slot = nullptr;
+    for (auto& v : voices)
+        if (! v.active) { slot = &v; break; }
+
+    if (slot == nullptr)
+    {
+        for (auto& v : voices)
+            if (v.choking && (slot == nullptr || v.chokeGain < slot->chokeGain))
+                slot = &v;
+        if (slot == nullptr)
+            return;
+    }
+
+    auto& v = *slot;
+    v.sample = sample;
+    v.active = true;
+    v.choking = false;
+    v.releasing = false;
+    v.note = note;
+    v.age = ++noteCounter;
+    v.chokeGain = 1.0f;
+    v.releaseGain = 1.0f;
+    v.pastEnd = false;
+    v.inFadeOut = false;
+    v.lastFade = 0.0f;
+    v.frozenFade = 0.0f;
+
+    const auto vel = juce::jlimit (0.0f, 1.0f, velocity);
+    v.velocityGain = 1.0f + params.velocitySens * (vel * vel - 1.0f);
+
+    // Start is latched at note-on (hardware-sampler semantics). End, fades and
+    // pitch are read continuously, so automating them affects sounding notes.
+    const auto lastFrame = (double) (sample->getLength() - 1);
+    v.regionStart = juce::jlimit (0.0, lastFrame, (double) params.startNorm * lastFrame);
+    v.position = v.regionStart;
+    updateIncrement (v, params);
+}
+
+void SamplerEngine::stopNote (int note, const EngineParams& params)
+{
+    if (params.trigger != TriggerMode::gate)
+        return; // one-shot: note-off is ignored
+
+    const auto step = (float) (1.0 / juce::jmax (1.0, params.releaseMs * 0.001 * hostRate));
+    for (auto& v : voices)
+        if (v.active && ! v.releasing && v.note == note)
+        {
+            v.releasing = true;
+            v.releaseStep = step;
+        }
+}
+
+void SamplerEngine::chokeAll()
+{
+    const auto step = (float) (1.0 / juce::jmax (1.0, chokeMs * 0.001 * hostRate));
+    for (auto& v : voices)
+        if (v.active)
+        {
+            v.choking = true;
+            v.chokeStep = step;
+        }
+}
+
+void SamplerEngine::updateIncrement (Voice& v, const EngineParams& params) const noexcept
+{
+    if (v.sample == nullptr)
+        return;
+    const auto semis = (params.keyTrack ? (double) (v.note - params.rootNote) : 0.0)
+                     + params.coarse + params.fineCents / 100.0;
+    v.increment = std::exp2 (semis / 12.0) * v.sample->sampleRate / hostRate;
+}
+
+void SamplerEngine::render (juce::AudioBuffer<float>& out, int startSample, int numSamples, const EngineParams& params)
+{
+    for (auto& v : voices)
+        if (v.active)
+            renderVoice (v, out, startSample, numSamples, params);
+}
+
+void SamplerEngine::renderVoice (Voice& v, juce::AudioBuffer<float>& out, int startSample, int numSamples,
+                                 const EngineParams& params)
+{
+    const auto& s = *v.sample;
+    const int len = s.getLength();
+    const double frameMs = s.sampleRate * 0.001;
+    const double lastFrame = (double) (len - 1);
+
+    // End is live: if it is moved before the latched start, keep a minimal region.
+    const double minEnd = v.regionStart + minRegionMs * frameMs;
+    const double endPos = juce::jlimit (minEnd, juce::jmax (lastFrame, minEnd), (double) params.endNorm * lastFrame);
+    const double regionLen = endPos - v.regionStart;
+
+    double fadeIn  = juce::jmax ((double) params.fadeInMs,  minEdgeFadeMs) * frameMs;
+    double fadeOut = juce::jmax ((double) params.fadeOutMs, minEdgeFadeMs) * frameMs;
+    if (fadeIn + fadeOut > regionLen) // fades overlap: shrink both proportionally
+    {
+        const auto scale = regionLen / (fadeIn + fadeOut);
+        fadeIn *= scale;
+        fadeOut *= scale;
+    }
+
+    const float* left = s.audio.getReadPointer (0);
+    const float* right = s.audio.getNumChannels() > 1 ? s.audio.getReadPointer (1) : left;
+    const bool stereoSource = s.audio.getNumChannels() > 1;
+
+    float* outL = out.getWritePointer (0);
+    float* outR = out.getNumChannels() > 1 ? out.getWritePointer (1) : nullptr;
+
+    for (int i = startSample; i < startSample + numSamples; ++i)
+    {
+        if (! v.pastEnd && v.position >= endPos)
+        {
+            // Natural end: the voice walked through its fade-out and stepped over the
+            // marker. The level is already at the last step of the fade ramp.
+            if (v.inFadeOut && v.position - endPos <= v.increment)
+            {
+                stopVoice (v);
+                return;
+            }
+
+            // The end marker was moved behind the playhead while the note sounded.
+            // Hold the current level and fade out like a stolen voice, instead of cutting.
+            v.pastEnd = true;
+            v.frozenFade = v.lastFade;
+            if (! v.choking)
+            {
+                v.choking = true;
+                v.chokeGain = 1.0f;
+                v.chokeStep = (float) (1.0 / juce::jmax (1.0, chokeMs * 0.001 * hostRate));
+            }
+        }
+
+        float fade = 1.0f;
+        if (v.pastEnd)
+        {
+            fade = v.frozenFade;
+        }
+        else
+        {
+            const double fromStart = v.position - v.regionStart;
+            const double toEnd = endPos - v.position;
+            if (fromStart < fadeIn)
+                fade *= fadeInGain ((float) (fromStart / fadeIn), params.fadeInCurve);
+            v.inFadeOut = toEnd < fadeOut;
+            if (v.inFadeOut)
+                fade *= fadeOutGain ((float) (1.0 - toEnd / fadeOut), params.fadeOutCurve);
+            v.lastFade = fade;
+        }
+
+        float amp = v.velocityGain * fade;
+
+        if (v.choking)
+        {
+            v.chokeGain -= v.chokeStep;
+            if (v.chokeGain <= 0.0f) { stopVoice (v); return; }
+            amp *= v.chokeGain;
+        }
+
+        if (v.releasing)
+        {
+            v.releaseGain -= v.releaseStep;
+            if (v.releaseGain <= 0.0f) { stopVoice (v); return; }
+            amp *= v.releaseGain;
+        }
+
+        const float l = resampler.read (left, len, v.position);
+        const float r = stereoSource ? resampler.read (right, len, v.position) : l;
+
+        outL[i] += l * amp;
+        if (outR != nullptr)
+            outR[i] += r * amp;
+
+        v.position += v.increment;
+    }
+}

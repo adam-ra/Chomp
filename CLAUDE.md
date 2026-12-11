@@ -1,0 +1,88 @@
+# Chomp
+
+A simple, single-sample sampler plugin (VST3/AU, macOS first) for carving one-shots out of longer
+recordings: hi-hats from loops, vocal chops from takes. Think Ableton's Simpler in classic one-shot
+mode, nothing more. The main host is FL Studio on macOS (Apple Silicon).
+
+Licence: AGPLv3 (required by open-source JUCE). Author: Adam Ra (manufacturer code `AdRa`).
+
+## Build and test
+
+```bash
+cmake --preset dev                    # Ninja, Debug, uses ~/workspace/JUCE (JUCE 9.0.7)
+cmake --build --preset dev            # builds and copies the plugin into ~/Library/Audio/Plug-Ins
+ctest --preset dev                    # offline engine tests (tests/EngineTests.cpp)
+cmake --build build/dev --target Chomp_validate        # installed pluginval, strictness 10
+```
+
+- `cmake --preset ci` fetches JUCE from GitHub instead of using the local checkout.
+- pluginval is used as an installed app (GitHub releases, in /Applications or ~/Applications).
+  Building it from source (`-DCHOMP_WITH_PLUGINVAL=ON`) currently fails against JUCE 9.0.7.
+- Manual testing: `~/Applications/AudioPluginHost.app`, scanning only `~/Library/Audio/Plug-Ins/VST3`.
+- Always run `ctest` after touching `SamplerEngine` or `Resampler`. Add a test for every engine bug fixed.
+
+## Layout
+
+| File | Role |
+|---|---|
+| `src/Parameters.h` | All parameter IDs, ranges and the APVTS layout |
+| `src/SampleData.*` | Immutable loaded sample, peak overview, FLAC (de)serialisation |
+| `src/Resampler.h` | Polyphase windowed-sinc interpolator (16 taps, 512 phases) |
+| `src/SamplerEngine.*` | Voices, MIDI, fades, choke, rendering. Audio thread only |
+| `src/PluginProcessor.*` | APVTS, sample hand-over between threads, state save/restore |
+| `src/PluginEditor.*` | Knobs, load button, drag and drop |
+| `src/WaveformView.*` | Waveform, draggable start/end/fade handles, zoom |
+| `tests/EngineTests.cpp` | Host-free engine tests |
+
+## Hard rules
+
+1. **Never rename a parameter ID, change its range or reuse an ID.** Hosts store automation by ID and
+   normalised value; FL projects break silently otherwise. New parameters get `version` + 1 in
+   `Parameters.h`. Same for `PLUGIN_CODE Chmp` and `PLUGIN_MANUFACTURER_CODE AdRa`: never change.
+2. **Real-time safety in `processBlock` and everything it calls:** no allocation, no locks that can
+   block (only `SpinLock::ScopedTryLockType`), no file or console I/O, no `std::function` creation,
+   no exceptions. Logging goes through a lock-free FIFO if ever needed.
+3. **Samples are freed on the message thread only.** The processor's `samplePool` holds a reference to
+   every `SampleData`; a timer drops entries whose refcount is 1. The audio thread may release
+   references but must never hold the last one. Keep that invariant if you touch sample loading.
+4. **No clicks.** Any discontinuity must be faded: stolen voices fade over `chokeMs` (5 ms), region
+   edges always get at least `minEdgeFadeMs` (0.5 ms), gate release ramps. New features that stop or
+   jump playback must do the same, with a test using `maxStep()` from the test file.
+5. State must survive a save and reload in FL Studio, including the sample itself (stored as 24-bit
+   FLAC inside the plugin state, with the original path as fallback).
+
+## Engine semantics (decided, keep consistent)
+
+- Start is **latched at note-on**: moving it never rewinds or jumps a sounding note, it only affects
+  the next note. End, fades, curves, pitch and gain are read **every block**, so automating them
+  affects sounding notes.
+- If the end marker moves behind the playhead of a sounding note, that voice holds its current level
+  and fades out over `chokeMs`, like a stolen voice. A voice that reaches the end naturally (walking
+  through its fade-out) just stops. Both cases are covered in `tests/EngineTests.cpp`.
+- Start/end are normalised to the whole sample. Fade lengths are in milliseconds of **source** time,
+  so they stay attached to the waveform whatever the pitch. If fades overlap they shrink
+  proportionally (engine and GUI use the same rule).
+- Curves: `-1..+1`, 0 linear, positive = gentle start and steep finish, negative = the opposite.
+  `SamplerEngine::fadeInGain/fadeOutGain` are the single source of truth; the GUI draws with them.
+- Voices: 1 = mono choke; up to 8. 16 internal slots so choked voices can fade out under new ones.
+- Trigger: One-shot plays to the end marker and ignores note-off; Gate fades out over Release on
+  note-off.
+- Pitch: `(keyTrack ? note - root : 0) + coarse + fine/100` semitones, with sample-rate conversion.
+- Parameters are read once per block (JUCE does not deliver sample-accurate parameter changes).
+  MIDI is sample accurate.
+
+## Known limitations / next steps
+
+- Resampler cut-off is fixed: pitching up more than a few semitones can alias. Fix by scaling the
+  cut-off with the playback ratio (several tables by ratio band, or Kaiser kernel per band).
+- No loop, no reverse, no filter, no slicing. Keep scope tight; propose before adding.
+- No CLAP build yet (add via `clap-juce-extensions` when needed).
+- No zoom-to-region shortcut, no snapping of markers to zero crossings (both nice next steps).
+- `setStateInformation` decodes FLAC on the calling thread; fine for FL, revisit if a host calls it
+  from the audio thread.
+
+## Style
+
+- C++20, JUCE style (see `.clang-format`): Allman braces, 4 spaces, space before call parens.
+- British English in user-facing text and comments. Sentence case for UI labels.
+- Small, focused changes. Explain DSP decisions in comments where the maths is not obvious.
