@@ -52,8 +52,11 @@ cmake --build build/dev --target Chomp_validate        # installed pluginval, st
 | `src/Resampler.h` | Polyphase windowed-sinc interpolator (16 taps, 512 phases) |
 | `src/SamplerEngine.*` | Voices, MIDI, fades, choke, rendering. Audio thread only |
 | `src/PluginProcessor.*` | APVTS, sample hand-over between threads, state save/restore |
-| `src/PluginEditor.*` | Knobs, load button, drag and drop |
-| `src/WaveformView.*` | Waveform, draggable start/end/fade handles, zoom |
+| `src/PluginEditor.*` | Layout (header, waveform, readouts, decay, panels), load button, drag and drop |
+| `src/WaveformView.*` | Waveform, draggable start/end/fade/curve handles, zoom |
+| `src/ValueField.*` | Draggable number with a caption (double-click resets, right-click to type) |
+| `src/ValueText.h` | How the editor formats values and parses typed ones |
+| `src/ChompLookAndFeel.*` | Flat knobs and buttons, the editor font |
 | `src/DecayStrip.*` | Decay on/off, range (shortest to longest) and amount, under the waveform |
 | `src/Palette.h` | All editor colours |
 | `tests/EngineTests.cpp` | Host-free engine tests |
@@ -101,6 +104,15 @@ cmake --build build/dev --target Chomp_validate        # installed pluginval, st
 - Pitch: `(keyTrack ? note - root : 0) + coarse + fine/100` semitones, with sample-rate conversion.
 - Parameters are read once per block (JUCE does not deliver sample-accurate parameter changes).
   MIDI is sample accurate.
+
+## Editor look (decided, keep consistent)
+
+- Flat: no bevels, gradients, shadows or rounded panels. Everything is drawn in code, no image files.
+- Canary = the sample and its controls, green = decay only, grey = switched off or not heard.
+- Positions, fades and curves are edited on the waveform, with draggable numbers below it; knobs are
+  for coarse, fine, release, velocity and gain. Discrete values use boxes and buttons.
+- Controls without effect in the current mode (release in one-shot, decay when off) are dimmed but
+  stay editable.
 
 ## Known limitations / next steps
 

@@ -1,30 +1,26 @@
 #include "DecayStrip.h"
 
+#include "ChompLookAndFeel.h"
 #include "Palette.h"
 #include "Parameters.h"
+#include "ValueText.h"
 
 namespace
 {
 constexpr float trackY = 15.0f;     // centre line of the track
-constexpr float trackHeight = 6.0f;
+constexpr float trackHeight = 4.0f;
 constexpr float dotRadius = 6.0f;
 constexpr float flagTop = 24.0f;    // flags and their values sit below the track
 constexpr float flagWidth = 8.0f;
 constexpr float flagHeight = 12.0f;
 constexpr float valueWidth = 56.0f;
-
-juce::String msText (float ms)
-{
-    if (ms >= 1000.0f)
-        return juce::String (ms / 1000.0f, 2) + " s";
-    // juce::String (value, 0) means "as many decimals as needed", hence the rounding
-    return (ms < 10.0f ? juce::String (ms, 1) : juce::String (juce::roundToInt (ms))) + " ms";
-}
 } // namespace
 
 DecayStrip::DecayStrip (juce::AudioProcessorValueTreeState& s)
     : state (s), onAttachment (s, chomp::param::decayOn, onButton)
 {
+    onButton.setClickingTogglesState (true);
+    onButton.setColour (juce::TextButton::buttonOnColourId, colours::decay);
     addAndMakeVisible (onButton);
 }
 
@@ -36,8 +32,8 @@ DecayStrip::~DecayStrip()
 void DecayStrip::resized()
 {
     auto area = getLocalBounds();
-    onButton.setBounds (area.removeFromLeft (76).reduced (4, 0));
-    readout = area.removeFromRight (76).toFloat();
+    onButton.setBounds (area.removeFromLeft (66).withTrimmedLeft (10).withSizeKeepingCentre (56, 24));
+    readout = area.removeFromRight (74).withTrimmedRight (10).toFloat();
     // Side margins leave room for the flag values at both ends of the track.
     track = area.toFloat().reduced (valueWidth + flagWidth, 0.0f);
 }
@@ -111,22 +107,21 @@ void DecayStrip::paint (juce::Graphics& g)
 {
     using namespace chomp::param;
 
-    g.setColour (colours::background);
+    g.setColour (colours::panel);
     g.fillRect (getLocalBounds());
 
     const auto p = positions();
     const auto alpha = plain (decayOn) >= 0.5f ? 1.0f : 0.35f;
     const auto main = colours::decay.withAlpha (alpha);
-    const auto text = colours::text.withAlpha (alpha);
+    const auto text = colours::textDim.withAlpha (alpha);
     auto isHot = [this] (Handle h) { return dragging == h || (dragging == Handle::none && hovered == h); };
 
     // Whole track, then the range
     const auto line = track.withY (trackY - trackHeight * 0.5f).withHeight (trackHeight);
-    g.setColour (colours::track.withMultipliedAlpha (alpha));
-    g.fillRoundedRectangle (line, trackHeight * 0.5f);
-    g.setColour (colours::decay.withAlpha (alpha * 0.45f));
-    g.fillRoundedRectangle (line.withLeft (p.shortest).withRight (juce::jmax (p.longest, p.shortest + 1.0f)),
-                            trackHeight * 0.5f);
+    g.setColour (colours::field.withMultipliedAlpha (alpha));
+    g.fillRect (line);
+    g.setColour (colours::decay.withAlpha (alpha * 0.55f));
+    g.fillRect (line.withLeft (p.shortest).withRight (juce::jmax (p.longest, p.shortest + 1.0f)));
 
     // Flags, pointing outwards from their edge of the range
     auto drawFlag = [&] (float x, float direction, Handle h)
@@ -140,30 +135,26 @@ void DecayStrip::paint (juce::Graphics& g)
     drawFlag (p.longest, 1.0f, Handle::longest);
 
     g.setColour (text);
-    g.setFont (12.0f);
+    g.setFont (ChompLookAndFeel::font (11.0f));
     const auto gap = flagWidth + 4.0f;
-    g.drawText (msText (plain (decayShortest)),
+    g.drawText (valuetext::time (plain (decayShortest)),
                 juce::Rectangle<float> (p.shortest - gap - valueWidth, flagTop, valueWidth, flagHeight + 2.0f),
                 juce::Justification::centredRight, false);
-    g.drawText (msText (juce::jmax (plain (decayShortest), plain (decayLongest))),
+    g.drawText (valuetext::time (juce::jmax (plain (decayShortest), plain (decayLongest))),
                 juce::Rectangle<float> (p.longest + gap, flagTop, valueWidth, flagHeight + 2.0f),
                 juce::Justification::centredLeft, false);
 
     // Amount
     const auto r = isHot (Handle::amount) ? dotRadius + 1.0f : dotRadius;
-    g.setColour (colours::background);
+    g.setColour (colours::panel);
     g.fillEllipse (p.amount - r - 1.5f, trackY - r - 1.5f, (r + 1.5f) * 2.0f, (r + 1.5f) * 2.0f);
     g.setColour (main);
     g.fillEllipse (p.amount - r, trackY - r, r * 2.0f, r * 2.0f);
 
     // The decay time in use now
-    auto box = readout.reduced (6.0f, 4.0f);
-    g.setColour (text);
-    g.setFont (11.0f);
-    g.drawText ("Now", box.removeFromTop (13.0f), juce::Justification::centredRight, false);
     g.setColour (main);
-    g.setFont (16.0f);
-    g.drawText (msText (decayTimeMs (plain (decayShortest), plain (decayLongest), plain (decayAmount))), box,
+    g.setFont (ChompLookAndFeel::font (14.0f));
+    g.drawText (valuetext::time (decayTimeMs (plain (decayShortest), plain (decayLongest), plain (decayAmount))), readout,
                 juce::Justification::centredRight, false);
 }
 

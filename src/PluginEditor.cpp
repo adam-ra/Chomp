@@ -5,57 +5,76 @@
 
 namespace
 {
-constexpr int knobsPerRow = 7;
-constexpr int knobWidth = 84;
-constexpr int knobHeight = 96;
 constexpr int margin = 10;
+constexpr int gap = 6; // between panels
+constexpr int headerHeight = 40;
+constexpr int readoutHeight = 28;
 constexpr int decayHeight = 44;
-constexpr int decayGap = 4; // keeps the strip visually attached to the waveform
+constexpr int panelHeight = 124;
+constexpr int rowHeight = 24; // buttons and boxed fields
+constexpr int knobWidth = 62;
+constexpr int captionHeight = 14;
+constexpr int valueHeight = 16;
+constexpr int titleWidth = 68;
+constexpr int artistWidth = 60;
+constexpr int loadWidth = 52;
 } // namespace
 
 ChompEditor::ChompEditor (ChompProcessor& p)
     : AudioProcessorEditor (&p), processor (p), waveform (p), decayStrip (p.getState())
 {
-    using namespace chomp::param;
+    namespace id = chomp::param;
+    setLookAndFeel (&lookAndFeel);
 
     addAndMakeVisible (waveform);
     addAndMakeVisible (decayStrip);
 
-    addAndMakeVisible (loadButton);
+    loadButton.setColour (juce::TextButton::buttonColourId, colours::panel);
+    loadButton.setColour (juce::TextButton::textColourOffId, colours::text);
     loadButton.onClick = [this] { openFileChooser(); };
+    addAndMakeVisible (loadButton);
 
-    sampleLabel.setJustificationType (juce::Justification::centredLeft);
-    sampleLabel.setColour (juce::Label::textColourId, colours::text);
-    addAndMakeVisible (sampleLabel);
+    setUp (startField, id::start, "Start", valuetext::percent (1));
+    setUp (fadeInField, id::fadeIn, "Fade in", valuetext::milliseconds());
+    setUp (inCurveField, id::fadeInCurve, "Fade in curve", valuetext::signedNumber (2));
+    setUp (outCurveField, id::fadeOutCurve, "Fade out curve", valuetext::signedNumber (2));
+    setUp (fadeOutField, id::fadeOut, "Fade out", valuetext::milliseconds());
+    setUp (endField, id::end, "End", valuetext::percent (1));
 
-    // Row 1: what you carve. Row 2: how it plays.
-    addKnob (start, "Start");
-    addKnob (end, "End");
-    addKnob (fadeIn, "Fade in");
-    addKnob (fadeInCurve, "In curve");
-    addKnob (fadeOut, "Fade out");
-    addKnob (fadeOutCurve, "Out curve");
-    addKnob (gain, "Gain");
+    setUp (coarseKnob, id::coarse, "Coarse", valuetext::signedNumber (0, " st"));
+    setUp (fineKnob, id::fine, "Fine", valuetext::signedNumber (0, " ct"));
+    setUp (rootField, id::rootNote, "Root note", valuetext::note());
+    setUp (voicesField, id::voices, "Voices", valuetext::integer());
+    voicesField.slider.setMouseDragSensitivity (150); // only eight steps
+    setUp (releaseKnob, id::release, "Release", valuetext::milliseconds());
+    setUp (velocityKnob, id::velocity, "Velocity", valuetext::percent (0));
+    setUp (gainKnob, id::gain, "Gain", valuetext::signedNumber (1, " dB"));
 
-    addKnob (coarse, "Coarse");
-    addKnob (fine, "Fine");
-    addKnob (velocity, "Velocity");
-    addKnob (voices, "Voices");
-    addKnob (release, "Release");
-    addKnob (rootNote, "Root");
-
-    triggerBox.addItemList ({ "One-shot", "Gate" }, 1);
-    addAndMakeVisible (triggerBox);
-    triggerAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (
-        processor.getState(), trigger, triggerBox);
-
+    keyTrackButton.setClickingTogglesState (true);
     addAndMakeVisible (keyTrackButton);
     keyTrackAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
-        processor.getState(), keyTrack, keyTrackButton);
+        processor.getState(), id::keyTrack, keyTrackButton);
+
+    addAndMakeVisible (oneShotButton);
+    addAndMakeVisible (gateButton);
+    triggerAttachment = std::make_unique<juce::ParameterAttachment> (
+        *processor.getState().getParameter (id::trigger),
+        [this] (float value)
+        {
+            const auto gate = juce::roundToInt (value) == (int) id::TriggerMode::gate;
+            oneShotButton.setToggleState (! gate, juce::dontSendNotification);
+            gateButton.setToggleState (gate, juce::dontSendNotification);
+            // Release does nothing in one-shot mode: dimmed, but still editable
+            releaseKnob.slider.setAlpha (gate ? 1.0f : 0.45f);
+            releaseKnob.label.setAlpha (gate ? 1.0f : 0.45f);
+        });
+    oneShotButton.onClick = [this] { triggerAttachment->setValueAsCompleteGesture ((float) id::TriggerMode::oneShot); };
+    gateButton.onClick = [this] { triggerAttachment->setValueAsCompleteGesture ((float) id::TriggerMode::gate); };
+    triggerAttachment->sendInitialUpdate();
 
     setResizable (true, true);
-    setResizeLimits (2 * margin + knobsPerRow * knobWidth, 468, 2400, 1400);
-    setSize (2 * margin + knobsPerRow * knobWidth, 528);
+    setResizeLimits (700, 400, 2400, 1400);
+    setSize (760, 458);
 
     startTimerHz (30);
 }
@@ -63,62 +82,153 @@ ChompEditor::ChompEditor (ChompProcessor& p)
 ChompEditor::~ChompEditor()
 {
     stopTimer();
+    setLookAndFeel (nullptr);
 }
 
-ChompEditor::Knob& ChompEditor::addKnob (const char* paramId, const juce::String& title)
+void ChompEditor::attach (juce::Slider& slider, std::unique_ptr<SliderAttachment>& attachment, const char* paramId,
+                          valuetext::Format format)
 {
-    auto k = std::make_unique<Knob>();
-    k->slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, knobWidth - 8, 18);
-    k->label.setText (title, juce::dontSendNotification);
-    k->label.setJustificationType (juce::Justification::centred);
-    addAndMakeVisible (k->slider);
-    addAndMakeVisible (k->label);
-    k->attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
-        processor.getState(), paramId, k->slider);
-    knobs.push_back (std::move (k));
-    return *knobs.back();
+    attachment = std::make_unique<SliderAttachment> (processor.getState(), paramId, slider);
+    // After the attachment, which installs the host's texts
+    slider.textFromValueFunction = std::move (format.toText);
+    slider.valueFromTextFunction = std::move (format.fromText);
+    slider.updateText();
+}
+
+void ChompEditor::setUp (Knob& k, const char* paramId, const juce::String& title, valuetext::Format format)
+{
+    k.slider.setTitle (title);
+    addAndMakeVisible (k.slider); // first, so the text box is created with our look and feel
+    k.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, knobWidth, valueHeight);
+    k.slider.setRotaryParameters (juce::MathConstants<float>::pi * 1.25f, juce::MathConstants<float>::pi * 2.75f, true);
+    k.label.setText (title, juce::dontSendNotification);
+    k.label.setFont (ChompLookAndFeel::font (11.0f));
+    k.label.setBorderSize ({});
+    k.label.setJustificationType (juce::Justification::centred);
+    addAndMakeVisible (k.label);
+    attach (k.slider, k.attachment, paramId, std::move (format));
+}
+
+void ChompEditor::setUp (Field& f, const char* paramId, const juce::String& title, valuetext::Format format)
+{
+    f.slider.setTitle (title);
+    addAndMakeVisible (f.slider);
+    attach (f.slider, f.attachment, paramId, std::move (format));
 }
 
 void ChompEditor::paint (juce::Graphics& g)
 {
     g.fillAll (colours::window);
 
+    auto top = header;
+    g.setColour (colours::accent);
+    g.setFont (ChompLookAndFeel::font (18.0f, true));
+    g.drawText ("Chomp", top.removeFromLeft (titleWidth), juce::Justification::centredLeft);
+
+    g.setFont (ChompLookAndFeel::font (12.0f));
+    g.setColour (colours::textDim);
+    g.drawText (juce::String::fromUTF8 ("Adam R\xc3\xa5"), top.removeFromRight (artistWidth),
+                juce::Justification::centredRight);
+
+    // Sample name, shortened if needed, and its length right after it
+    top.removeFromLeft (loadWidth + 12);
+    const auto font = g.getCurrentFont();
+    const auto lengthWidth = sampleLength.isEmpty() ? 0 : 64;
+    const auto nameWidth = juce::jmin (top.getWidth() - lengthWidth,
+                                       juce::roundToInt (juce::GlyphArrangement::getStringWidth (font, sampleName)) + 2);
+    g.setColour (sampleLength.isEmpty() ? colours::textDim : colours::text);
+    g.drawText (sampleName, top.removeFromLeft (nameWidth), juce::Justification::centredLeft);
+    g.setColour (colours::textDim);
+    g.drawText (sampleLength, top.withTrimmedLeft (10), juce::Justification::centredLeft);
+
+    g.setColour (colours::panel);
+    g.fillRect (readouts);
+    for (const auto& [area, title] : { std::pair { pitchPanel, "Pitch" }, std::pair { playbackPanel, "Playback" },
+                                       std::pair { levelPanel, "Level" } })
+    {
+        g.setColour (colours::panel);
+        g.fillRect (area);
+        g.setColour (colours::text);
+        g.setFont (ChompLookAndFeel::font (11.0f, true));
+        g.drawText (title, area.reduced (10, 8).removeFromTop (14), juce::Justification::centredLeft);
+    }
+}
+
+void ChompEditor::paintOverChildren (juce::Graphics& g)
+{
     if (dragHover)
     {
-        g.setColour (colours::region);
-        g.drawRect (waveform.getBounds().expanded (2), 2);
+        g.setColour (colours::accent);
+        g.drawRect (waveform.getBounds(), 2);
     }
 }
 
 void ChompEditor::resized()
 {
-    auto area = getLocalBounds().reduced (margin);
+    auto area = getLocalBounds().withTrimmedLeft (margin).withTrimmedRight (margin).withTrimmedBottom (margin);
 
-    auto top = area.removeFromTop (28);
-    loadButton.setBounds (top.removeFromLeft (70));
-    top.removeFromLeft (8);
-    keyTrackButton.setBounds (top.removeFromRight (100));
-    top.removeFromRight (8);
-    triggerBox.setBounds (top.removeFromRight (110));
-    top.removeFromRight (8);
-    sampleLabel.setBounds (top);
+    header = area.removeFromTop (headerHeight);
+    loadButton.setBounds (header.withTrimmedLeft (titleWidth).withWidth (loadWidth).withSizeKeepingCentre (loadWidth, rowHeight));
 
-    area.removeFromTop (margin);
-    auto knobArea = area.removeFromBottom (knobHeight * 2);
-    area.removeFromBottom (margin);
+    auto panels = area.removeFromBottom (panelHeight);
+    area.removeFromBottom (gap);
     decayStrip.setBounds (area.removeFromBottom (decayHeight));
-    area.removeFromBottom (decayGap);
+    area.removeFromBottom (gap);
+    readouts = area.removeFromBottom (readoutHeight);
     waveform.setBounds (area);
 
-    for (size_t i = 0; i < knobs.size(); ++i)
+    auto row = readouts.reduced (10, 2);
+    startField.slider.setBounds (row.removeFromLeft (88));
+    fadeInField.slider.setBounds (row.removeFromLeft (100));
+    inCurveField.slider.setBounds (row.removeFromLeft (84));
+    endField.slider.setBounds (row.removeFromRight (84));
+    fadeOutField.slider.setBounds (row.removeFromRight (110));
+    outCurveField.slider.setBounds (row.removeFromRight (90));
+
+    // Pitch and playback get equal widths, level the rest
+    const auto unit = (panels.getWidth() - 2 * gap) / 3.3;
+    pitchPanel = panels.removeFromLeft (juce::roundToInt (unit * 1.25));
+    panels.removeFromLeft (gap);
+    playbackPanel = panels.removeFromLeft (juce::roundToInt (unit * 1.25));
+    panels.removeFromLeft (gap);
+    levelPanel = panels;
+
+    // All values in a row of knobs sit on one line, whatever the size of the dial
+    auto place = [] (Knob& k, juce::Rectangle<int> cell)
     {
-        const auto row = (int) i / knobsPerRow;
-        const auto col = (int) i % knobsPerRow;
-        const auto cellW = knobArea.getWidth() / knobsPerRow;
-        juce::Rectangle<int> cell (knobArea.getX() + col * cellW, knobArea.getY() + row * knobHeight, cellW, knobHeight);
-        knobs[i]->label.setBounds (cell.removeFromTop (16));
-        knobs[i]->slider.setBounds (cell);
-    }
+        cell = cell.removeFromBottom (captionHeight + 3 + k.size + valueHeight);
+        k.label.setBounds (cell.removeFromTop (captionHeight));
+        k.slider.setBounds (cell.withTrimmedTop (3));
+    };
+    // In a wide window the controls stay together on the left of their panel
+    auto content = [] (juce::Rectangle<int> panel, int maxWidth)
+    {
+        panel = panel.reduced (10, 6);
+        return panel.withWidth (juce::jmin (panel.getWidth(), maxWidth));
+    };
+    auto twoRows = [] (juce::Rectangle<int> column)
+    {
+        auto rows = column.withTrimmedTop (18).withSizeKeepingCentre (column.getWidth(), 2 * rowHeight + gap);
+        return std::pair { rows.removeFromTop (rowHeight), rows.removeFromBottom (rowHeight) };
+    };
+
+    auto pitch = content (pitchPanel, 290);
+    const auto [rootRow, keyTrackRow] = twoRows (pitch.removeFromRight (88));
+    rootField.slider.setBounds (rootRow);
+    keyTrackButton.setBounds (keyTrackRow);
+    place (coarseKnob, pitch.removeFromLeft (knobWidth));
+    place (fineKnob, pitch.withSizeKeepingCentre (knobWidth, pitch.getHeight()));
+
+    auto playback = content (playbackPanel, 290);
+    place (releaseKnob, playback.removeFromRight (knobWidth));
+    auto [triggerRow, voicesRow] = twoRows (playback.removeFromLeft (136));
+    oneShotButton.setBounds (triggerRow.removeFromLeft (triggerRow.getWidth() / 2));
+    gateButton.setBounds (triggerRow);
+    voicesField.slider.setBounds (voicesRow);
+
+    auto level = content (levelPanel, 180);
+    place (velocityKnob, level.removeFromLeft (knobWidth));
+    place (gainKnob, level.removeFromRight (knobWidth));
 }
 
 bool ChompEditor::isInterestedInFileDrag (const juce::StringArray& files)
@@ -162,7 +272,14 @@ void ChompEditor::openFileChooser()
 void ChompEditor::timerCallback()
 {
     const auto sample = processor.getSample();
-    sampleLabel.setText (sample != nullptr ? sample->name : juce::String ("No sample"), juce::dontSendNotification);
+    const auto name = sample != nullptr ? sample->name : juce::String ("No sample");
+    const auto length = sample != nullptr ? juce::String (sample->getLengthSeconds(), 3) + " s" : juce::String();
+    if (name != sampleName || length != sampleLength)
+    {
+        sampleName = name;
+        sampleLength = length;
+        repaint (header);
+    }
     waveform.repaint(); // follows automation and the playhead
     decayStrip.repaint();
 }

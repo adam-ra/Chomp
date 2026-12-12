@@ -3,8 +3,10 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include "ChompLookAndFeel.h"
 #include "DecayStrip.h"
 #include "PluginProcessor.h"
+#include "ValueField.h"
 #include "WaveformView.h"
 
 class ChompEditor final : public juce::AudioProcessorEditor,
@@ -16,6 +18,7 @@ public:
     ~ChompEditor() override;
 
     void paint (juce::Graphics&) override;
+    void paintOverChildren (juce::Graphics&) override;
     void resized() override;
 
     bool isInterestedInFileDrag (const juce::StringArray& files) override;
@@ -24,32 +27,56 @@ public:
     void filesDropped (const juce::StringArray& files, int x, int y) override;
 
 private:
-    void timerCallback() override;
-    void openFileChooser();
+    using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
 
     struct Knob
     {
+        explicit Knob (int dialSize) : size (dialSize) {}
+
         juce::Slider slider { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::TextBoxBelow };
         juce::Label label;
-        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachment;
+        const int size; // diameter of the dial
+        std::unique_ptr<SliderAttachment> attachment;
     };
 
-    Knob& addKnob (const char* paramId, const juce::String& title);
+    struct Field
+    {
+        Field (const juce::String& caption, ValueField::Look look) : slider (caption, look) {}
 
+        ValueField slider;
+        std::unique_ptr<SliderAttachment> attachment;
+    };
+
+    void timerCallback() override;
+    void openFileChooser();
+    void setUp (Knob&, const char* paramId, const juce::String& title, valuetext::Format);
+    void setUp (Field&, const char* paramId, const juce::String& title, valuetext::Format);
+    void attach (juce::Slider&, std::unique_ptr<SliderAttachment>&, const char* paramId, valuetext::Format);
+
+    ChompLookAndFeel lookAndFeel; // first, so it outlives the components using it
     ChompProcessor& processor;
     WaveformView waveform;
     DecayStrip decayStrip;
-
     juce::TextButton loadButton { "Load" };
-    juce::Label sampleLabel;
     std::unique_ptr<juce::FileChooser> chooser;
 
-    std::vector<std::unique_ptr<Knob>> knobs; // order = layout order
-    juce::ComboBox triggerBox;
-    juce::ToggleButton keyTrackButton { "Key track" };
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> triggerAttachment;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> keyTrackAttachment;
+    // Under the waveform: numbers for the handles drawn on it
+    using Look = ValueField::Look;
+    Field startField { "Start", Look::plainLeft }, fadeInField { "Fade in", Look::plainLeft },
+          inCurveField { "Curve", Look::plainLeft }, outCurveField { "Curve", Look::plainRight },
+          fadeOutField { "Fade out", Look::plainRight }, endField { "End", Look::plainRight };
 
+    static constexpr int largeDial = 52, smallDial = 36;
+    Knob coarseKnob { largeDial }, fineKnob { smallDial }, releaseKnob { smallDial }, velocityKnob { smallDial },
+         gainKnob { largeDial };
+    Field rootField { "Root", Look::boxed }, voicesField { "Voices", Look::boxed };
+
+    juce::TextButton keyTrackButton { "Key track" }, oneShotButton { "One-shot" }, gateButton { "Gate" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> keyTrackAttachment;
+    std::unique_ptr<juce::ParameterAttachment> triggerAttachment;
+
+    juce::String sampleName, sampleLength; // as shown in the header
+    juce::Rectangle<int> header, readouts, pitchPanel, playbackPanel, levelPanel;
     bool dragHover = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ChompEditor)

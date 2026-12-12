@@ -37,7 +37,7 @@ private:
     void endDrag();
 
     juce::AudioProcessorValueTreeState& state;
-    juce::ToggleButton onButton { "Decay" };
+    juce::TextButton onButton { "Decay" };
     juce::AudioProcessorValueTreeState::ButtonAttachment onAttachment;
 
     juce::Rectangle<float> track, readout;
