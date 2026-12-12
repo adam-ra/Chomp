@@ -15,6 +15,12 @@ ctest --preset dev                    # offline engine tests (tests/EngineTests.
 cmake --build build/dev --target Chomp_validate        # installed pluginval, strictness 10
 ```
 
+- Standalone app only (does not touch the installed plugins, so hosts keep loading the last full build):
+  ```bash
+  cmake --preset release
+  cmake --build --preset standalone     # Debug: configure `dev`, build `standalone-dev`
+  open build/release/Chomp_artefacts/Release/Standalone/Chomp.app
+  ```
 - `cmake --preset ci` fetches JUCE from GitHub instead of using the local checkout.
 - pluginval is used as an installed app (GitHub releases, in /Applications or ~/Applications).
   Building it from source (`-DCHOMP_WITH_PLUGINVAL=ON`) currently fails against JUCE 9.0.7.

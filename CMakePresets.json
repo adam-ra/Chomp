@@ -39,7 +39,9 @@
   ],
   "buildPresets": [
     { "name": "dev", "configurePreset": "dev" },
-    { "name": "release", "configurePreset": "release" }
+    { "name": "release", "configurePreset": "release" },
+    { "name": "standalone-dev", "displayName": "Standalone app only (Debug)", "configurePreset": "dev", "targets": ["Chomp_Standalone"] },
+    { "name": "standalone", "displayName": "Standalone app only (Release)", "configurePreset": "release", "targets": ["Chomp_Standalone"] }
   ],
   "testPresets": [
     { "name": "dev", "configurePreset": "dev", "output": { "outputOnFailure": true } }
