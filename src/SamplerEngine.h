@@ -23,6 +23,8 @@ struct EngineParams
     float releaseMs = 20.0f;
     bool keyTrack = true;
     int rootNote = 60;
+    bool decayOn = false;
+    float decayMs = 300.0f; // already resolved with chomp::param::decayTimeMs
 };
 
 // Voice handling and rendering. Everything here runs on the audio thread and
@@ -51,6 +53,11 @@ public:
     // Exposed for tests and the GUI so drawing matches what you hear.
     static float fadeInGain (float x, float curve) noexcept;
     static float fadeOutGain (float x, float curve) noexcept;
+    static float decayGain (float x) noexcept;
+
+    // Fade lengths that fit the region. All lengths share one unit (frames, ms, ...).
+    struct Fades { double in, out; };
+    static Fades fitFades (double fadeIn, double fadeOut, double region, double minEdge) noexcept;
 
 private:
     struct Voice
@@ -66,6 +73,7 @@ private:
         double increment = 1.0;
         float chokeGain = 1.0f, chokeStep = 0.0f;
         float releaseGain = 1.0f, releaseStep = 0.0f;
+        float decayProgress = 0.0f; // 0 = note-on, 1 = silence
         float lastFade = 0.0f;     // fade envelope at the previous frame
         float frozenFade = 0.0f;   // envelope held while fading out past a moved end marker
         bool pastEnd = false;

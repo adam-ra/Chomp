@@ -55,6 +55,7 @@ juce_add_plugin(Chomp
 target_sources(Chomp PRIVATE
     src/PluginProcessor.cpp
     src/PluginEditor.cpp
+    src/DecayStrip.cpp
     src/SamplerEngine.cpp
     src/SampleData.cpp
     src/WaveformView.cpp)

@@ -161,6 +161,92 @@ int main()
         check (std::abs (second.getSample (0, 0) - expected) < 0.02f, "moving start mid-note does not rewind");
     }
 
+    // Overlapping fades shrink to fit the region, but never below the anti-click ramp:
+    // a long fade-out must not squeeze the ramp at a start marker placed mid-wave.
+    {
+        SamplerEngine engine;
+        engine.prepare (rate, 9600);
+        EngineParams p;
+        const auto lastFrame = (double) (sine->getLength() - 1);
+        p.startNorm = (float) (rate * 66.25 / 220.0 / lastFrame); // crest of the sine
+        p.endNorm = p.startNorm + 0.1f;
+        p.fadeOutMs = 5000.0f;
+        juce::MidiBuffer midi;
+        midi.addEvent (juce::MidiMessage::noteOn (1, 60, 1.0f), 100);
+        const auto out = render (engine, p, sine, midi, 9600);
+        check (out.getMagnitude (0, 0, 9600) > 0.5f, "overlapping fades: note is audible");
+        check (maxStep (out) < 0.08f, "overlapping fades keep the anti-click ramp");
+    }
+
+    // Decay shape, and how shortest, longest and amount combine
+    {
+        using chomp::param::decayTimeMs;
+        check (SamplerEngine::decayGain (0.0f) == 1.0f && SamplerEngine::decayGain (1.0f) == 0.0f, "decay goes 1 -> 0");
+        check (std::abs (decayTimeMs (10.0f, 1000.0f, 0.0f) - 10.0f) < 0.01f
+                   && std::abs (decayTimeMs (10.0f, 1000.0f, 0.5f) - 100.0f) < 0.1f
+                   && std::abs (decayTimeMs (10.0f, 1000.0f, 1.0f) - 1000.0f) < 0.5f,
+               "decay amount moves logarithmically from shortest to longest");
+        check (std::abs (decayTimeMs (200.0f, 50.0f, 0.0f) - 200.0f) < 0.01f
+                   && std::abs (decayTimeMs (200.0f, 50.0f, 1.0f) - 200.0f) < 0.01f,
+               "crossed decay limits collapse to shortest");
+    }
+
+    // Decay ends on time, and lasts equally long at any pitch
+    for (const int semitones : { 0, 12, -12 })
+    {
+        SamplerEngine engine;
+        engine.prepare (rate, 9600);
+        EngineParams p;
+        p.coarse = semitones;
+        p.decayOn = true;
+        p.decayMs = 100.0f; // 4800 frames
+        juce::MidiBuffer midi;
+        midi.addEvent (juce::MidiMessage::noteOn (1, 60, 1.0f), 0);
+        const auto out = render (engine, p, sine, midi, 9600);
+        check (peakAfter (out, 4810) == 0.0f, "decay reaches silence on time");
+        check (out.getMagnitude (0, 3600, 600) > 0.005f, "...and not early");
+    }
+
+    // Starting mid-wave, the shortest decay still has the anti-click ramp
+    {
+        SamplerEngine engine;
+        engine.prepare (rate, 4096);
+        EngineParams p;
+        p.startNorm = (float) (rate * 66.25 / 220.0 / (sine->getLength() - 1));
+        p.decayOn = true;
+        p.decayMs = chomp::param::minDecayMs;
+        juce::MidiBuffer midi;
+        midi.addEvent (juce::MidiMessage::noteOn (1, 60, 1.0f), 100);
+        check (maxStep (render (engine, p, sine, midi, 4096)) < 0.08f, "shortest decay is click-free");
+    }
+
+    // Decay is live: changing it, or switching it on and off, must not jump a sounding note
+    {
+        SamplerEngine engine;
+        engine.prepare (rate, 1000);
+        EngineParams p;
+        juce::MidiBuffer noteOn;
+        noteOn.addEvent (juce::MidiMessage::noteOn (1, 60, 1.0f), 0);
+
+        struct Step { bool on; float ms; };
+        constexpr Step steps[] = { { false, 300.0f }, { true, 300.0f }, { true, 2000.0f },
+                                   { true, 100.0f },  { false, 100.0f }, { true, 30.0f }, { true, 30.0f } };
+        juce::AudioBuffer<float> joined (1, 1000 * (int) std::size (steps));
+        int at = 0;
+        for (const auto& step : steps)
+        {
+            p.decayOn = step.on;
+            p.decayMs = step.ms;
+            joined.copyFrom (0, at, render (engine, p, sine, at == 0 ? noteOn : juce::MidiBuffer(), 1000), 0, 0, 1000);
+            at += 1000;
+        }
+        // From frame 100: the 0.5 ms ramp at note-on is steeper than the sine itself.
+        const juce::AudioBuffer<float> afterOnset (joined.getArrayOfWritePointers(), 1, 100, joined.getNumSamples() - 100);
+        check (maxStep (afterOnset) < 0.03f, "changing decay mid-note is click-free");
+        check (joined.getMagnitude (0, 4400, 500) > 0.05f, "switching decay off mid-note holds the level");
+        check (joined.getMagnitude (0, 6900, 100) == 0.0f, "...and switching it on again finishes the decay");
+    }
+
     std::printf ("\n%d failure(s)\n", failures);
     return failures == 0 ? 0 : 1;
 }

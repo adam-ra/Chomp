@@ -6,7 +6,8 @@ class ChompProcessor;
 
 // Waveform with draggable start/end markers and fade handles.
 // Dragging a handle writes the matching parameter with proper begin/end
-// gestures, so the host records it as automation. Zoom: scroll wheel or pinch,
+// gestures, so the host records it as automation. The decay is drawn here but edited
+// in DecayStrip. Zoom: scroll wheel or pinch,
 // pan: horizontal scroll, reset: double-click.
 class WaveformView final : public juce::Component
 {
@@ -36,7 +37,11 @@ private:
     void zoomAround (double anchorNorm, double factor);
 
     void drawWaveform (juce::Graphics& g, juce::Rectangle<float> area) const;
-    void drawFades (juce::Graphics& g, juce::Rectangle<float> area) const;
+    void drawEnvelope (juce::Graphics& g, juce::Rectangle<float> area) const;
+
+    // Playback region and fade lengths, all normalised to the sample, fitted as the engine does.
+    struct Region { double start, end, fadeIn, fadeOut; };
+    Region region() const;
 
     ChompProcessor& processor;
     double viewStart = 0.0, viewEnd = 1.0; // visible range, normalised to the sample

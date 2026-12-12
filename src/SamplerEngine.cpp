@@ -33,6 +33,30 @@ float SamplerEngine::fadeOutGain (float x, float curve) noexcept
     return 1.0f - std::pow (juce::jlimit (0.0f, 1.0f, x), e);
 }
 
+// x = progress through the decay (0 = note-on, 1 = silence).
+// An exponential drop, like a natural decay, shifted and scaled so that it starts at
+// exactly 1 and reaches exactly 0. Half way through it is at about -22 dB.
+float SamplerEngine::decayGain (float x) noexcept
+{
+    constexpr float steepness = 5.0f;
+    const auto floor = std::exp (-steepness);
+    return (std::exp (-steepness * juce::jlimit (0.0f, 1.0f, x)) - floor) / (1.0f - floor);
+}
+
+// Both fades last at least minEdge (the anti-click ramp). If they overlap, only the
+// part above minEdge shrinks, proportionally: otherwise a very long fade-out would
+// squeeze the ramp at the start to almost nothing and the note would click.
+SamplerEngine::Fades SamplerEngine::fitFades (double fadeIn, double fadeOut, double region, double minEdge) noexcept
+{
+    const auto edge = juce::jmin (minEdge, region * 0.5);
+    const auto extraIn = juce::jmax (0.0, fadeIn - edge);
+    const auto extraOut = juce::jmax (0.0, fadeOut - edge);
+    const auto extra = extraIn + extraOut;
+    const auto room = juce::jmax (0.0, region - 2.0 * edge);
+    const auto scale = extra > room ? room / extra : 1.0;
+    return { edge + extraIn * scale, edge + extraOut * scale };
+}
+
 void SamplerEngine::stopVoice (Voice& v) noexcept
 {
     v.active = false;
@@ -40,6 +64,7 @@ void SamplerEngine::stopVoice (Voice& v) noexcept
     v.releasing = false;
     v.pastEnd = false;
     v.inFadeOut = false;
+    v.decayProgress = 0.0f;
     v.lastFade = 0.0f;
     v.frozenFade = 0.0f;
     v.note = -1;
@@ -148,6 +173,7 @@ void SamplerEngine::startNote (int note, float velocity, const EngineParams& par
     v.releaseGain = 1.0f;
     v.pastEnd = false;
     v.inFadeOut = false;
+    v.decayProgress = 0.0f;
     v.lastFade = 0.0f;
     v.frozenFade = 0.0f;
 
@@ -216,14 +242,15 @@ void SamplerEngine::renderVoice (Voice& v, juce::AudioBuffer<float>& out, int st
     const double endPos = juce::jlimit (minEnd, juce::jmax (lastFrame, minEnd), (double) params.endNorm * lastFrame);
     const double regionLen = endPos - v.regionStart;
 
-    double fadeIn  = juce::jmax ((double) params.fadeInMs,  minEdgeFadeMs) * frameMs;
-    double fadeOut = juce::jmax ((double) params.fadeOutMs, minEdgeFadeMs) * frameMs;
-    if (fadeIn + fadeOut > regionLen) // fades overlap: shrink both proportionally
-    {
-        const auto scale = regionLen / (fadeIn + fadeOut);
-        fadeIn *= scale;
-        fadeOut *= scale;
-    }
+    const auto [fadeIn, fadeOut] = fitFades (params.fadeInMs * frameMs, params.fadeOutMs * frameMs,
+                                             regionLen, minEdgeFadeMs * frameMs);
+
+    // The decay is a running position, not a function of elapsed time: changing its
+    // length (or switching it on or off) changes the speed of the fall from the current
+    // level, so a sounding note never jumps. Switched off, a note holds its level.
+    const auto decayStep = params.decayOn
+                             ? (float) (1.0 / juce::jmax (1.0, params.decayMs * 0.001 * hostRate))
+                             : 0.0f;
 
     const float* left = s.audio.getReadPointer (0);
     const float* right = s.audio.getNumChannels() > 1 ? s.audio.getReadPointer (1) : left;
@@ -274,6 +301,13 @@ void SamplerEngine::renderVoice (Voice& v, juce::AudioBuffer<float>& out, int st
         }
 
         float amp = v.velocityGain * fade;
+
+        if (v.decayProgress > 0.0f || decayStep > 0.0f)
+        {
+            if (v.decayProgress >= 1.0f) { stopVoice (v); return; }
+            amp *= decayGain (v.decayProgress);
+            v.decayProgress += decayStep;
+        }
 
         if (v.choking)
         {

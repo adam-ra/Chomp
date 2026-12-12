@@ -29,6 +29,10 @@ ChompProcessor::ChompProcessor()
     raw.release      = apvts.getRawParameterValue (release);
     raw.keyTrack     = apvts.getRawParameterValue (keyTrack);
     raw.rootNote     = apvts.getRawParameterValue (rootNote);
+    raw.decayOn       = apvts.getRawParameterValue (decayOn);
+    raw.decayShortest = apvts.getRawParameterValue (decayShortest);
+    raw.decayLongest  = apvts.getRawParameterValue (decayLongest);
+    raw.decayAmount   = apvts.getRawParameterValue (decayAmount);
 
     formatManager.registerBasicFormats();
     startTimer (1000); // frees samples no longer used by any voice
@@ -68,6 +72,9 @@ EngineParams ChompProcessor::readParams() const noexcept
     p.releaseMs    = raw.release->load();
     p.keyTrack     = raw.keyTrack->load() >= 0.5f;
     p.rootNote     = juce::roundToInt (raw.rootNote->load());
+    p.decayOn      = raw.decayOn->load() >= 0.5f;
+    p.decayMs      = chomp::param::decayTimeMs (raw.decayShortest->load(), raw.decayLongest->load(),
+                                                raw.decayAmount->load());
     return p;
 }
 

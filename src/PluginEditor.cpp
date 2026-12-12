@@ -1,5 +1,6 @@
 #include "PluginEditor.h"
 
+#include "Palette.h"
 #include "Parameters.h"
 
 namespace
@@ -8,20 +9,23 @@ constexpr int knobsPerRow = 7;
 constexpr int knobWidth = 84;
 constexpr int knobHeight = 96;
 constexpr int margin = 10;
+constexpr int decayHeight = 44;
+constexpr int decayGap = 4; // keeps the strip visually attached to the waveform
 } // namespace
 
 ChompEditor::ChompEditor (ChompProcessor& p)
-    : AudioProcessorEditor (&p), processor (p), waveform (p)
+    : AudioProcessorEditor (&p), processor (p), waveform (p), decayStrip (p.getState())
 {
     using namespace chomp::param;
 
     addAndMakeVisible (waveform);
+    addAndMakeVisible (decayStrip);
 
     addAndMakeVisible (loadButton);
     loadButton.onClick = [this] { openFileChooser(); };
 
     sampleLabel.setJustificationType (juce::Justification::centredLeft);
-    sampleLabel.setColour (juce::Label::textColourId, juce::Colour (0xff9aa3ab));
+    sampleLabel.setColour (juce::Label::textColourId, colours::text);
     addAndMakeVisible (sampleLabel);
 
     // Row 1: what you carve. Row 2: how it plays.
@@ -50,8 +54,8 @@ ChompEditor::ChompEditor (ChompProcessor& p)
         processor.getState(), keyTrack, keyTrackButton);
 
     setResizable (true, true);
-    setResizeLimits (2 * margin + knobsPerRow * knobWidth, 420, 2400, 1400);
-    setSize (2 * margin + knobsPerRow * knobWidth, 480);
+    setResizeLimits (2 * margin + knobsPerRow * knobWidth, 468, 2400, 1400);
+    setSize (2 * margin + knobsPerRow * knobWidth, 528);
 
     startTimerHz (30);
 }
@@ -77,11 +81,11 @@ ChompEditor::Knob& ChompEditor::addKnob (const char* paramId, const juce::String
 
 void ChompEditor::paint (juce::Graphics& g)
 {
-    g.fillAll (juce::Colour (0xff1e2125));
+    g.fillAll (colours::window);
 
     if (dragHover)
     {
-        g.setColour (juce::Colour (0xffe8a33d));
+        g.setColour (colours::region);
         g.drawRect (waveform.getBounds().expanded (2), 2);
     }
 }
@@ -102,6 +106,8 @@ void ChompEditor::resized()
     area.removeFromTop (margin);
     auto knobArea = area.removeFromBottom (knobHeight * 2);
     area.removeFromBottom (margin);
+    decayStrip.setBounds (area.removeFromBottom (decayHeight));
+    area.removeFromBottom (decayGap);
     waveform.setBounds (area);
 
     for (size_t i = 0; i < knobs.size(); ++i)
@@ -158,4 +164,5 @@ void ChompEditor::timerCallback()
     const auto sample = processor.getSample();
     sampleLabel.setText (sample != nullptr ? sample->name : juce::String ("No sample"), juce::dontSendNotification);
     waveform.repaint(); // follows automation and the playhead
+    decayStrip.repaint();
 }

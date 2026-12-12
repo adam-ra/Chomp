@@ -54,6 +54,8 @@ cmake --build build/dev --target Chomp_validate        # installed pluginval, st
 | `src/PluginProcessor.*` | APVTS, sample hand-over between threads, state save/restore |
 | `src/PluginEditor.*` | Knobs, load button, drag and drop |
 | `src/WaveformView.*` | Waveform, draggable start/end/fade handles, zoom |
+| `src/DecayStrip.*` | Decay on/off, range (shortest to longest) and amount, under the waveform |
+| `src/Palette.h` | All editor colours |
 | `tests/EngineTests.cpp` | Host-free engine tests |
 
 ## Hard rules
@@ -83,7 +85,14 @@ cmake --build build/dev --target Chomp_validate        # installed pluginval, st
   through its fade-out) just stops. Both cases are covered in `tests/EngineTests.cpp`.
 - Start/end are normalised to the whole sample. Fade lengths are in milliseconds of **source** time,
   so they stay attached to the waveform whatever the pitch. If fades overlap they shrink
-  proportionally (engine and GUI use the same rule).
+  proportionally, but never below the anti-click ramp (`SamplerEngine::fitFades`, used by engine and GUI).
+- Decay multiplies with the fades, starts at note-on and runs in **real** milliseconds, so its length
+  does not depend on pitch (the GUI draws it for the root note). `chomp::param::decayTimeMs` combines
+  the three parameters: amount moves between shortest and longest on a logarithmic scale; if they
+  cross, shortest wins. It is meant for a phrase-level automation clip on amount and slow, track-level
+  automation of the limits.
+- Decay is live: changing it alters the speed of the fall from the current level, never the level
+  itself. Switching it off mid-note holds the level. The voice stops when the decay reaches silence.
 - Curves: `-1..+1`, 0 linear, positive = gentle start and steep finish, negative = the opposite.
   `SamplerEngine::fadeInGain/fadeOutGain` are the single source of truth; the GUI draws with them.
 - Voices: 1 = mono choke; up to 8. 16 internal slots so choked voices can fade out under new ones.

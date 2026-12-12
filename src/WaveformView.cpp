@@ -1,18 +1,9 @@
 #include "WaveformView.h"
 
+#include "Palette.h"
 #include "Parameters.h"
 #include "PluginProcessor.h"
 #include "SamplerEngine.h"
-
-namespace colours
-{
-const juce::Colour background { 0xff15171a };
-const juce::Colour wave       { 0xff8fb3c9 };
-const juce::Colour region     { 0xffe8a33d };
-const juce::Colour fade       { 0xffe86a3d };
-const juce::Colour playhead   { 0xffffffff };
-const juce::Colour text       { 0xff9aa3ab };
-} // namespace colours
 
 WaveformView::WaveformView (ChompProcessor& p) : processor (p) {}
 
@@ -56,17 +47,25 @@ void WaveformView::setPlain (juce::RangedAudioParameter* p, float value)
         p->setValueNotifyingHost (p->convertTo0to1 (value));
 }
 
+WaveformView::Region WaveformView::region() const
+{
+    using namespace chomp::param;
+    const auto toNorm = 0.001 / processor.getSample()->getLengthSeconds(); // ms to normalised
+    const double s = plain (start);
+    const double e = juce::jmax (s + SamplerEngine::minRegionMs * toNorm, (double) plain (end));
+    const auto fades = SamplerEngine::fitFades (plain (fadeIn) * toNorm, plain (fadeOut) * toNorm, e - s,
+                                                SamplerEngine::minEdgeFadeMs * toNorm);
+    return { s, e, fades.in, fades.out };
+}
+
 WaveformView::Handle WaveformView::hitTestHandle (juce::Point<float> pos) const
 {
     const auto sample = processor.getSample();
     if (sample == nullptr)
         return Handle::none;
 
-    using namespace chomp::param;
-    const auto lenSec = sample->getLengthSeconds();
-    const double s = plain (start), e = plain (end);
-    const double fi = s + plain (fadeIn) * 0.001 / lenSec;
-    const double fo = e - plain (fadeOut) * 0.001 / lenSec;
+    const auto [s, e, fadeInLen, fadeOutLen] = region();
+    const auto fi = s + fadeInLen, fo = e - fadeOutLen;
 
     constexpr float tolerance = 6.0f;
     auto near = [&] (double n) { return std::abs (normToX (n) - pos.x) <= tolerance; };
@@ -110,7 +109,7 @@ void WaveformView::paint (juce::Graphics& g)
     if (xs > 0.0f) g.fillRect (area.withRight (xs));
     if (xe < area.getRight()) g.fillRect (area.withLeft (xe));
 
-    drawFades (g, area);
+    drawEnvelope (g, area);
 
     // Start and end markers
     g.setColour (colours::region);
@@ -180,51 +179,91 @@ void WaveformView::drawWaveform (juce::Graphics& g, juce::Rectangle<float> area)
     }
 }
 
-void WaveformView::drawFades (juce::Graphics& g, juce::Rectangle<float> area) const
+void WaveformView::drawEnvelope (juce::Graphics& g, juce::Rectangle<float> area) const
 {
     using namespace chomp::param;
-    const auto sample = processor.getSample();
-    const auto lenSec = sample->getLengthSeconds();
-
-    const double s = plain (start), e = plain (end);
-    const double region = juce::jmax (1.0e-9, e - s);
-    double fi = plain (fadeIn) * 0.001 / lenSec;
-    double fo = plain (fadeOut) * 0.001 / lenSec;
-    if (fi + fo > region) // same proportional shrink as the engine
-    {
-        const auto k = region / (fi + fo);
-        fi *= k;
-        fo *= k;
-    }
+    const auto lenSec = processor.getSample()->getLengthSeconds();
+    const auto r = region();
+    const auto inCurve = plain (fadeInCurve), outCurve = plain (fadeOutCurve);
 
     const auto top = handleZone;
     const auto bottom = area.getBottom();
-    auto yFor = [&] (float gain) { return bottom - gain * (bottom - top); };
+    const auto x0 = juce::jmax (0.0f, normToX (r.start));
+    const auto x1 = juce::jmin (area.getRight(), normToX (r.end));
 
-    juce::Path envelope;
-    constexpr int steps = 48;
-
-    envelope.startNewSubPath (normToX (s), yFor (0.0f));
-    for (int i = 1; i <= steps; ++i)
+    // Level at a position, exactly as the engine computes it. Decay length is
+    // normalised to the sample like everything else here; 0 = no decay.
+    auto gainAt = [&] (double n, double decay)
     {
-        const auto t = (float) i / steps;
-        envelope.lineTo (normToX (s + fi * t), yFor (SamplerEngine::fadeInGain (t, plain (fadeInCurve))));
-    }
-    envelope.lineTo (normToX (e - fo), yFor (1.0f));
-    for (int i = 1; i <= steps; ++i)
+        float level = 1.0f;
+        if (n - r.start < r.fadeIn)
+            level *= SamplerEngine::fadeInGain ((float) ((n - r.start) / r.fadeIn), inCurve);
+        if (r.end - n < r.fadeOut)
+            level *= SamplerEngine::fadeOutGain ((float) (1.0 - (r.end - n) / r.fadeOut), outCurve);
+        if (decay > 0.0)
+            level *= SamplerEngine::decayGain ((float) ((n - r.start) / decay));
+        return level;
+    };
+
+    auto envelope = [&] (double decay)
     {
-        const auto t = (float) i / steps;
-        envelope.lineTo (normToX (e - fo + fo * t), yFor (SamplerEngine::fadeOutGain (t, plain (fadeOutCurve))));
+        juce::Path path;
+        path.startNewSubPath (x0, bottom - gainAt (xToNorm (x0), decay) * (bottom - top));
+        for (auto x = x0 + 1.0f; x < x1; x += 1.0f)
+            path.lineTo (x, bottom - gainAt (xToNorm (x), decay) * (bottom - top));
+        path.lineTo (x1, bottom - gainAt (xToNorm (x1), decay) * (bottom - top));
+        return path;
+    };
+
+    const bool decaying = plain (decayOn) >= 0.5f;
+    double decayNow = 0.0;
+
+    if (decaying && x1 > x0)
+    {
+        // Decay runs in real time, the waveform in source time: a note pitched up covers
+        // more of the waveform before it dies away. Drawn for the root note.
+        const auto ratio = std::exp2 ((plain (coarse) + plain (fine) / 100.0) / 12.0);
+        auto toNorm = [&] (float ms) { return ms * 0.001 * ratio / lenSec; };
+        const auto lo = plain (decayShortest), hi = plain (decayLongest);
+        const auto decayShort = toNorm (decayTimeMs (lo, hi, 0.0f));
+        const auto decayLong = toNorm (decayTimeMs (lo, hi, 1.0f));
+        decayNow = toNorm (decayTimeMs (lo, hi, plain (decayAmount)));
+
+        // Even the longest decay never gets past this point
+        const auto silentFrom = juce::jmax (x0, normToX (r.start + decayLong));
+        if (silentFrom < x1)
+        {
+            g.setColour (juce::Colours::black.withAlpha (0.45f));
+            g.fillRect (area.withLeft (silentFrom).withRight (x1));
+        }
+
+        // Everything the amount can reach, between the shortest and the longest decay
+        auto reach = envelope (decayLong);
+        reach.lineTo (x1, bottom);
+        reach.lineTo (x0, bottom);
+        reach.closeSubPath();
+        auto below = envelope (decayShort);
+        below.lineTo (x1, bottom);
+        below.lineTo (x0, bottom);
+        below.closeSubPath();
+        reach.addPath (below);
+        reach.setUsingNonZeroWinding (false); // even-odd: cuts the shorter one out
+        g.setColour (colours::decay.withAlpha (0.22f));
+        g.fillPath (reach);
     }
 
-    g.setColour (colours::fade);
-    g.strokePath (envelope, juce::PathStrokeType (1.5f));
+    if (x1 > x0)
+    {
+        g.setColour (decaying ? colours::decay : colours::fade);
+        g.strokePath (envelope (decayNow), juce::PathStrokeType (decaying ? 2.0f : 1.5f));
+    }
 
     // Fade handles in the top strip
-    for (auto [n, h] : { std::pair { s + fi, Handle::fadeIn }, std::pair { e - fo, Handle::fadeOut } })
+    g.setColour (colours::fade);
+    for (auto [n, h] : { std::pair { r.start + r.fadeIn, Handle::fadeIn }, std::pair { r.end - r.fadeOut, Handle::fadeOut } })
     {
-        const auto r = (hovered == h || dragging == h) ? 6.0f : 4.5f;
-        g.fillEllipse (normToX (n) - r, handleZone * 0.5f - r, r * 2.0f, r * 2.0f);
+        const auto radius = (hovered == h || dragging == h) ? 6.0f : 4.5f;
+        g.fillEllipse (normToX (n) - radius, handleZone * 0.5f - radius, radius * 2.0f, radius * 2.0f);
     }
 }
 

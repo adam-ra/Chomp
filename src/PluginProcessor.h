@@ -69,6 +69,10 @@ private:
         std::atomic<float>* release = nullptr;
         std::atomic<float>* keyTrack = nullptr;
         std::atomic<float>* rootNote = nullptr;
+        std::atomic<float>* decayOn = nullptr;
+        std::atomic<float>* decayShortest = nullptr;
+        std::atomic<float>* decayLongest = nullptr;
+        std::atomic<float>* decayAmount = nullptr;
     } raw;
 
     SamplerEngine engine;

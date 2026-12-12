@@ -2,6 +2,8 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
+#include <cmath>
+
 // All parameter IDs live here. Once a version has been used in a saved project,
 // never rename an ID or change its range: hosts store automation by ID and by
 // normalised value. Add new parameters with a higher version hint instead.
@@ -23,9 +25,40 @@ inline constexpr auto release      = "release";
 inline constexpr auto keyTrack     = "keyTrack";
 inline constexpr auto rootNote     = "rootNote";
 
+// Added in version 2
+inline constexpr auto decayOn       = "decayOn";
+inline constexpr auto decayShortest = "decayShortest";
+inline constexpr auto decayLongest  = "decayLongest";
+inline constexpr auto decayAmount   = "decayAmount";
+
 inline constexpr int version = 1;
+inline constexpr int versionDecay = 2;
+
+inline constexpr float minDecayMs = 5.0f;
+inline constexpr float maxDecayMs = 5000.0f;
 
 enum class TriggerMode { oneShot = 0, gate = 1 };
+
+// The decay time that is actually used: `amount` (0..1) moves between shortest and
+// longest along a logarithmic time scale, so equal movements give equal ratios and
+// half way between 10 and 1000 ms is 100 ms. If automation pushes shortest above
+// longest, shortest wins: the range collapses rather than reversing the movement.
+// Single source of truth for the engine and the GUI.
+inline float decayTimeMs (float shortest, float longest, float amount) noexcept
+{
+    const auto lo = juce::jmax (minDecayMs, shortest);
+    const auto hi = juce::jmax (lo, longest);
+    return lo * std::pow (hi / lo, juce::jlimit (0.0f, 1.0f, amount));
+}
+
+// Logarithmic over the whole range, unlike a skewed range.
+inline juce::NormalisableRange<float> decayRange()
+{
+    return { minDecayMs, maxDecayMs,
+             [] (float lo, float hi, float v) { return lo * std::pow (hi / lo, v); },
+             [] (float lo, float hi, float ms) { return std::log (ms / lo) / std::log (hi / lo); },
+             [] (float lo, float hi, float ms) { return juce::jlimit (lo, hi, ms); } };
+}
 
 inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
 {
@@ -37,10 +70,10 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
     auto bipolar = [] (float v, int) { return String (v, 2); };
 
     auto addFloat = [&] (const char* id, const char* name, NormalisableRange<float> range, float def,
-                         std::function<String (float, int)> toText)
+                         std::function<String (float, int)> toText, int versionHint = version)
     {
         layout.add (std::make_unique<AudioParameterFloat> (
-            ParameterID { id, version }, name, range, def,
+            ParameterID { id, versionHint }, name, range, def,
             AudioParameterFloatAttributes().withStringFromValueFunction (std::move (toText))));
     };
 
@@ -79,6 +112,13 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
     layout.add (std::make_unique<AudioParameterInt> (ParameterID { rootNote, version }, "Root Note", 0, 127, 60,
                     AudioParameterIntAttributes().withStringFromValueFunction (
                         [] (int v, int) { return MidiMessage::getMidiNoteName (v, true, true, 3); })));
+
+    // Decay runs from note-on in real time, so it keeps its length whatever the pitch.
+    // Off by default: projects saved before it existed must sound the same.
+    layout.add (std::make_unique<AudioParameterBool> (ParameterID { decayOn, versionDecay }, "Decay On", false));
+    addFloat (decayShortest, "Decay Shortest", decayRange(), 20.0f, ms, versionDecay);
+    addFloat (decayLongest,  "Decay Longest",  decayRange(), 300.0f, ms, versionDecay);
+    addFloat (decayAmount,   "Decay Amount",   { 0.0f, 1.0f }, 1.0f, pct, versionDecay);
 
     return layout;
 }

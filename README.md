@@ -4,6 +4,7 @@ A small sampler for carving one-shots out of longer recordings: a hi-hat from a 
 from a take. Load a sample, drag the start and end markers, shape the fades, play.
 
 - Sample start and end, fade in and fade out with adjustable curves, all automatable from the DAW
+- Optional decay for short chops: set a shortest and a longest time, then automate the amount between them
 - Waveform view with draggable markers and fade handles, zoom with the scroll wheel or pinch
 - Coarse and fine tuning with windowed-sinc resampling, optional key tracking
 - 1 to 8 voices (1 = mono choke, click-free), one-shot or gate trigger
