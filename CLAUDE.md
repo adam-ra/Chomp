@@ -15,6 +15,15 @@ ctest --preset dev                    # offline engine tests (tests/EngineTests.
 cmake --build build/dev --target Chomp_validate        # installed pluginval, strictness 10
 ```
 
+- Release build for real use in FL Studio (optimised, much lighter on CPU than Debug):
+  ```bash
+  cmake --preset release
+  cmake --build --preset release
+  cmake --build build/release --target Chomp_validate   # validate the build you will actually use
+  ```
+  Debug and Release copy to the same `~/Library/Audio/Plug-Ins` locations, so **whichever was built
+  last is what hosts load**. After a debugging session, rebuild Release before going back to music.
+  Rescan or restart FL Studio to pick up a new build.
 - Standalone app only (does not touch the installed plugins, so hosts keep loading the last full build):
   ```bash
   cmake --preset release
@@ -26,6 +35,13 @@ cmake --build build/dev --target Chomp_validate        # installed pluginval, st
   Building it from source (`-DCHOMP_WITH_PLUGINVAL=ON`) currently fails against JUCE 9.0.7.
 - Manual testing: `~/Applications/AudioPluginHost.app`, scanning only `~/Library/Audio/Plug-Ins/VST3`.
 - Always run `ctest` after touching `SamplerEngine` or `Resampler`. Add a test for every engine bug fixed.
+- Run `Chomp_validate` (pluginval, strictness 10) after changing parameters, state save/restore,
+  buses, the processor or the editor, and before every commit that touches them. It takes about a
+  minute, opens the editor window and randomises the knobs; that is expected. Pass = the output
+  ends with `SUCCESS`; on failure, the test name just before the error says where to look.
+  pluginval never loads a sample, so sample playback is covered only by `ctest` and manual testing.
+- Built plugins: `build/<preset>/Chomp_artefacts/<Debug|Release>/{VST3,AU,Standalone}`, copied after each build to
+  `~/Library/Audio/Plug-Ins/VST3/Chomp.vst3` and `~/Library/Audio/Plug-Ins/Components/Chomp.component`.
 
 ## Layout
 
