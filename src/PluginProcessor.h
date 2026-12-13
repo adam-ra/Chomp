@@ -43,6 +43,7 @@ public:
     SampleData::Ptr getSample() const;
     juce::AudioProcessorValueTreeState& getState() noexcept { return apvts; }
     double getPlayheadPosition() const noexcept { return engine.getDisplayPosition(); }
+    float takeOutputPeak() noexcept { return engine.takePeak(); }
     juce::AudioFormatManager& getFormatManager() noexcept { return formatManager; }
 
 private:
@@ -73,6 +74,7 @@ private:
         std::atomic<float>* decayShortest = nullptr;
         std::atomic<float>* decayLongest = nullptr;
         std::atomic<float>* decayAmount = nullptr;
+        std::atomic<float>* pan = nullptr;
     } raw;
 
     SamplerEngine engine;

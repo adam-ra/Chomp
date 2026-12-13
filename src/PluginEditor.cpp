@@ -18,6 +18,7 @@ constexpr int valueHeight = 16;
 constexpr int titleWidth = 68;
 constexpr int artistWidth = 60;
 constexpr int loadWidth = 52;
+constexpr juce::uint32 clipHoldMs = 3000; // how long the clip indicator stays on
 } // namespace
 
 ChompEditor::ArtistLink::ArtistLink()
@@ -67,7 +68,12 @@ ChompEditor::ChompEditor (ChompProcessor& p)
     voicesField.slider.setMouseDragSensitivity (150); // only eight steps
     setUp (releaseKnob, id::release, "Release", valuetext::milliseconds());
     setUp (velocityKnob, id::velocity, "Velocity", valuetext::percent (0));
+    setUp (panKnob, id::pan, "Pan", valuetext::pan());
     setUp (gainKnob, id::gain, "Gain", valuetext::signedNumber (1, " dB"));
+
+    // Both are latched at note-on, which is not obvious when nothing changes mid-note
+    startField.slider.setTooltip ("Applies from the next note");
+    panKnob.slider.setTooltip ("Applies from the next note");
 
     keyTrackButton.setClickingTogglesState (true);
     addAndMakeVisible (keyTrackButton);
@@ -95,6 +101,7 @@ ChompEditor::ChompEditor (ChompProcessor& p)
     setResizeLimits (700, 400, 2400, 1400);
     setSize (760, 458);
 
+    processor.takeOutputPeak(); // forget what happened while the editor was closed
     startTimerHz (30);
 }
 
@@ -169,6 +176,9 @@ void ChompEditor::paint (juce::Graphics& g)
         g.setFont (ChompLookAndFeel::font (11.0f, true));
         g.drawText (title, area.reduced (10, 8).removeFromTop (14), juce::Justification::centredLeft);
     }
+
+    g.setColour (colours::clip);
+    g.drawText (clipText, levelPanel.reduced (10, 8).removeFromTop (14), juce::Justification::centredRight);
 }
 
 void ChompEditor::paintOverChildren (juce::Graphics& g)
@@ -206,11 +216,11 @@ void ChompEditor::resized()
     fadeOutField.slider.setBounds (row.removeFromRight (110));
     outCurveField.slider.setBounds (row.removeFromRight (90));
 
-    // Pitch and playback get equal widths, level the rest
-    const auto unit = (panels.getWidth() - 2 * gap) / 3.3;
-    pitchPanel = panels.removeFromLeft (juce::roundToInt (unit * 1.25));
+    // In proportion to what their controls need: these are the widths in the smallest window
+    const auto unit = (panels.getWidth() - 2 * gap) / (234.0 + 224.0 + 210.0);
+    pitchPanel = panels.removeFromLeft (juce::roundToInt (unit * 234.0));
     panels.removeFromLeft (gap);
-    playbackPanel = panels.removeFromLeft (juce::roundToInt (unit * 1.25));
+    playbackPanel = panels.removeFromLeft (juce::roundToInt (unit * 224.0));
     panels.removeFromLeft (gap);
     levelPanel = panels;
 
@@ -247,9 +257,10 @@ void ChompEditor::resized()
     gateButton.setBounds (triggerRow);
     voicesField.slider.setBounds (voicesRow);
 
-    auto level = content (levelPanel, 180);
+    auto level = content (levelPanel, 250);
     place (velocityKnob, level.removeFromLeft (knobWidth));
     place (gainKnob, level.removeFromRight (knobWidth));
+    place (panKnob, level.withSizeKeepingCentre (knobWidth, level.getHeight()));
 }
 
 bool ChompEditor::isInterestedInFileDrag (const juce::StringArray& files)
@@ -290,8 +301,36 @@ void ChompEditor::openFileChooser()
                           });
 }
 
+// Shows by how much the output went over 0 dBFS, so it is clear how far to turn it down.
+// Stays on for clipHoldMs after the last overshoot.
+void ChompEditor::updateClipIndicator()
+{
+    const auto now = juce::Time::getMillisecondCounter();
+    const auto peak = processor.takeOutputPeak();
+
+    if (juce::Decibels::gainToDecibels (peak) >= 0.05f) // less would read "+0.0 dB"
+    {
+        clipPeak = juce::jmax (clipPeak, peak);
+        lastClipTime = now;
+    }
+    else if (now - lastClipTime > clipHoldMs)
+    {
+        clipPeak = 0.0f;
+    }
+
+    const auto text = clipPeak > 0.0f ? "Clip " + valuetext::withSign (juce::Decibels::gainToDecibels (clipPeak), 1, " dB")
+                                      : juce::String();
+    if (text != clipText)
+    {
+        clipText = text;
+        repaint (levelPanel);
+    }
+}
+
 void ChompEditor::timerCallback()
 {
+    updateClipIndicator();
+
     const auto sample = processor.getSample();
     const auto name = sample != nullptr ? sample->name : juce::String ("No sample");
     const auto length = sample != nullptr ? juce::String (sample->getLengthSeconds(), 3) + " s" : juce::String();

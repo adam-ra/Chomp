@@ -19,6 +19,7 @@ void check (bool ok, const char* what)
 }
 
 constexpr double rate = 48000.0;
+constexpr float centreGain = 0.70710678f; // constant-power pan: each side is 3 dB down at the centre
 
 SampleData::Ptr makeSine (double seconds, double freq, float amp)
 {
@@ -117,7 +118,7 @@ int main()
         midi.addEvent (juce::MidiMessage::noteOn (1, 60, 1.0f), 0);
         midi.addEvent (juce::MidiMessage::noteOn (1, 60, 1.0f), 0);
         const auto out = render (engine, p, sine, midi, 4096);
-        check (out.getMagnitude (0, 1000, 2000) > 1.5f, "two voices sum when polyphonic");
+        check (out.getMagnitude (0, 1000, 2000) > 1.5f * centreGain, "two voices sum when polyphonic");
     }
 
     // Gate mode: note-off fades out within the release time
@@ -157,7 +158,7 @@ int main()
         check (peakAfter (second, 260) == 0.0f, "...and is silent within the choke time");
 
         // Start latched: the continuation matches the sine where the note left off.
-        const auto expected = 0.9f * (float) std::sin (2.0 * std::numbers::pi * 220.0 * 4000 / rate);
+        const auto expected = centreGain * 0.9f * (float) std::sin (2.0 * std::numbers::pi * 220.0 * 4000 / rate);
         check (std::abs (second.getSample (0, 0) - expected) < 0.02f, "moving start mid-note does not rewind");
     }
 
@@ -245,6 +246,81 @@ int main()
         check (maxStep (afterOnset) < 0.03f, "changing decay mid-note is click-free");
         check (joined.getMagnitude (0, 4400, 500) > 0.05f, "switching decay off mid-note holds the level");
         check (joined.getMagnitude (0, 6900, 100) == 0.0f, "...and switching it on again finishes the decay");
+    }
+
+    // Pan law: constant power, 3 dB down at the centre, silent on the far side
+    {
+        bool constantPower = true;
+        for (float pan = -1.0f; pan <= 1.0f; pan += 0.125f)
+        {
+            const auto [l, r] = SamplerEngine::panGains (pan);
+            constantPower = constantPower && std::abs (l * l + r * r - 1.0f) < 1.0e-5f;
+        }
+        check (constantPower, "pan keeps the power constant");
+        const auto centre = SamplerEngine::panGains (0.0f);
+        check (std::abs (centre.left - centreGain) < 1.0e-5f && std::abs (centre.right - centreGain) < 1.0e-5f,
+               "pan centre is 3 dB down on both sides");
+        const auto left = SamplerEngine::panGains (-1.0f), right = SamplerEngine::panGains (1.0f);
+        check (left.left == 1.0f && left.right < 1.0e-6f && right.right == 1.0f && right.left < 1.0e-6f,
+               "pan reaches both sides");
+    }
+
+    // Pan is latched at note-on: moving it leaves the sounding note alone, the next one uses it
+    {
+        SamplerEngine engine;
+        engine.prepare (rate, 2000);
+        EngineParams p;
+        p.pan = -1.0f;
+        juce::MidiBuffer noteOn;
+        noteOn.addEvent (juce::MidiMessage::noteOn (1, 60, 1.0f), 0);
+        render (engine, p, sine, noteOn, 2000);
+
+        p.pan = 1.0f;
+        const auto held = render (engine, p, sine, {}, 2000);
+        check (held.getMagnitude (0, 0, 2000) > 0.85f && held.getMagnitude (1, 0, 2000) < 1.0e-6f,
+               "moving pan mid-note does not move the sounding note");
+
+        // The first note is choked where it was, while the next one starts on the other side
+        const auto next = render (engine, p, sine, noteOn, 2000);
+        check (next.getMagnitude (0, 0, 200) > 0.05f, "a choked note fades out on its own side");
+        check (next.getMagnitude (0, 260, 1740) < 1.0e-6f && next.getMagnitude (1, 260, 1740) > 0.85f,
+               "the next note uses the new pan");
+
+        juce::AudioBuffer<float> joined (1, 4000);
+        joined.copyFrom (0, 0, held, 0, 0, 2000);
+        joined.copyFrom (0, 2000, next, 0, 0, 2000);
+        check (maxStep (joined) < 0.08f, "changing pan between notes is click-free");
+    }
+
+    // A mono output ignores pan
+    {
+        SamplerEngine engine;
+        engine.prepare (rate, 2000);
+        EngineParams p;
+        p.pan = 1.0f;
+        juce::MidiBuffer midi;
+        midi.addEvent (juce::MidiMessage::noteOn (1, 60, 1.0f), 0);
+        juce::AudioBuffer<float> out (1, 2000);
+        engine.process (out, midi, p, sine);
+        check (out.getMagnitude (0, 0, 2000) > 0.85f, "pan has no effect on a mono output");
+    }
+
+    // Output peak for the clip indicator: measured after gain, on either channel, kept until read
+    {
+        SamplerEngine engine;
+        engine.prepare (rate, 4096);
+        EngineParams p;
+        p.pan = 1.0f;
+        p.gainDb = 6.0f;
+        juce::MidiBuffer midi;
+        midi.addEvent (juce::MidiMessage::noteOn (1, 60, 1.0f), 0);
+        const auto out = render (engine, p, sine, midi, 4096);
+        p.endNorm = 0.0f; // ends the note, so the last block is silent
+        render (engine, p, sine, {}, 4096);
+        render (engine, p, sine, {}, 4096);
+        const auto peak = engine.takePeak();
+        check (peak > 1.5f && peak >= out.getMagnitude (1, 0, 4096), "output peak is kept until it is read");
+        check (engine.takePeak() == 0.0f, "...and then starts again from zero");
     }
 
     std::printf ("\n%d failure(s)\n", failures);

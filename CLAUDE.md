@@ -98,6 +98,9 @@ cmake --build build/dev --target Chomp_validate        # installed pluginval, st
   itself. Switching it off mid-note holds the level. The voice stops when the decay reaches silence.
 - Curves: `-1..+1`, 0 linear, positive = gentle start and steep finish, negative = the opposite.
   `SamplerEngine::fadeInGain/fadeOutGain` are the single source of truth; the GUI draws with them.
+- Pan is **latched at note-on** like Start, so an automation clip places each note separately (FL does
+  not send its per-note pan to VST plugins). Constant power: 3 dB down at the centre, full level at the sides
+  (`SamplerEngine::panGains`). Ignored on a mono output. No latch switch; revisit only if looping is added.
 - Voices: 1 = mono choke; up to 8. 16 internal slots so choked voices can fade out under new ones.
 - Trigger: One-shot plays to the end marker and ignores note-off; Gate fades out over Release on
   note-off.
@@ -110,7 +113,10 @@ cmake --build build/dev --target Chomp_validate        # installed pluginval, st
 - Flat: no bevels, gradients, shadows or rounded panels. Everything is drawn in code, no image files.
 - Canary = the sample and its controls, green = decay only, grey = switched off or not heard.
 - Positions, fades and curves are edited on the waveform, with draggable numbers below it; knobs are
-  for coarse, fine, release, velocity and gain. Discrete values use boxes and buttons.
+  for coarse, fine, release, velocity, pan and gain. Discrete values use boxes and buttons.
+- The clip indicator (red, in the level panel) shows how far the output went over 0 dBFS and stays on for
+  3 s after the last overshoot. It only warns: the output is never limited.
+- Latched controls (start, pan) say so in a tooltip only.
 - Controls without effect in the current mode (release in one-shot, decay when off) are dimmed but
   stay editable.
 

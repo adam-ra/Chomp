@@ -4,8 +4,10 @@
 
 #include <functional>
 
+#include "Parameters.h"
+
 // How the editor writes values and reads typed ones back. Separate from the texts in
-// Parameters.h, which are what hosts show.
+// Parameters.h, which are what hosts show (only pan is the same in both).
 namespace valuetext
 {
 struct Format
@@ -60,6 +62,12 @@ inline Format integer()
 {
     return { [] (double v) { return juce::String (juce::roundToInt (v)); },
              [] (const juce::String& t) { return (double) t.getIntValue(); } };
+}
+
+inline Format pan()
+{
+    return { [] (double v) { return chomp::param::panToText ((float) v); },
+             [] (const juce::String& t) { return (double) chomp::param::panFromText (t); } };
 }
 
 // Middle C (60) is C3. Accepts a name, such as "F#2" or "Bb1", or a MIDI note number.

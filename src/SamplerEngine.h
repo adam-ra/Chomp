@@ -17,6 +17,7 @@ struct EngineParams
     int coarse = 0;
     float fineCents = 0.0f;
     float gainDb = 0.0f;
+    float pan = 0.0f; // -1 = left, +1 = right
     float velocitySens = 1.0f;
     int maxVoices = 1;
     chomp::param::TriggerMode trigger = chomp::param::TriggerMode::oneShot;
@@ -50,10 +51,16 @@ public:
     // Normalised position (0..1) of the most recent sounding voice, or -1. For the GUI.
     double getDisplayPosition() const noexcept { return displayPosition.load (std::memory_order_relaxed); }
 
+    // Highest output level (linear, after gain) since the previous call. For the GUI.
+    float takePeak() noexcept { return peak.exchange (0.0f, std::memory_order_relaxed); }
+
     // Exposed for tests and the GUI so drawing matches what you hear.
     static float fadeInGain (float x, float curve) noexcept;
     static float fadeOutGain (float x, float curve) noexcept;
     static float decayGain (float x) noexcept;
+
+    struct PanGains { float left, right; };
+    static PanGains panGains (float pan) noexcept;
 
     // Fade lengths that fit the region. All lengths share one unit (frames, ms, ...).
     struct Fades { double in, out; };
@@ -68,6 +75,7 @@ private:
         bool releasing = false;
         int note = -1;
         float velocityGain = 1.0f;
+        PanGains pan { 1.0f, 1.0f }; // latched at note-on
         double position = 0.0;     // in source frames
         double regionStart = 0.0;  // latched at note-on
         double increment = 1.0;
@@ -87,6 +95,7 @@ private:
     void chokeAll();
     void render (juce::AudioBuffer<float>& out, int startSample, int numSamples, const EngineParams& params);
     void renderVoice (Voice& v, juce::AudioBuffer<float>& out, int startSample, int numSamples, const EngineParams& params);
+    void updatePeak (const juce::AudioBuffer<float>& output) noexcept;
     void updateIncrement (Voice& v, const EngineParams& params) const noexcept;
     static void stopVoice (Voice& v) noexcept;
 
@@ -96,4 +105,5 @@ private:
     double hostRate = 44100.0;
     juce::uint64 noteCounter = 0;
     std::atomic<double> displayPosition { -1.0 };
+    std::atomic<float> peak { 0.0f };
 };

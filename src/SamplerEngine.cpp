@@ -43,6 +43,16 @@ float SamplerEngine::decayGain (float x) noexcept
     return (std::exp (-steepness * juce::jlimit (0.0f, 1.0f, x)) - floor) / (1.0f - floor);
 }
 
+// Constant power: left^2 + right^2 is always 1, so a sound keeps its loudness as it moves
+// from side to side. Each side is 3 dB down at the centre and at full level at its own
+// edge, so panning alone never pushes a channel above the level of the sample.
+SamplerEngine::PanGains SamplerEngine::panGains (float pan) noexcept
+{
+    const auto angle = (juce::jlimit (-1.0f, 1.0f, pan) + 1.0f) * juce::MathConstants<float>::pi * 0.25f;
+    // cos (pi / 2) is not exactly 0 in floating point
+    return { juce::jmax (0.0f, std::cos (angle)), juce::jmax (0.0f, std::sin (angle)) };
+}
+
 // Both fades last at least minEdge (the anti-click ramp). If they overlap, only the
 // part above minEdge shrinks, proportionally: otherwise a very long fade-out would
 // squeeze the ramp at the start to almost nothing and the note would click.
@@ -102,6 +112,7 @@ void SamplerEngine::process (juce::AudioBuffer<float>& output, const juce::MidiB
         render (output, cursor, total - cursor, params);
 
     outputGain.applyGain (output, total);
+    updatePeak (output);
 
     // Publish the newest sounding voice's position for the playhead.
     const Voice* newest = nullptr;
@@ -113,6 +124,17 @@ void SamplerEngine::process (juce::AudioBuffer<float>& output, const juce::MidiB
                                ? newest->position / juce::jmax (1, newest->sample->getLength() - 1)
                                : -1.0,
                            std::memory_order_relaxed);
+}
+
+void SamplerEngine::updatePeak (const juce::AudioBuffer<float>& output) noexcept
+{
+    const auto level = output.getMagnitude (0, output.getNumSamples());
+    // Keep the maximum until the GUI takes it. The exchange only fails if the GUI took
+    // the value in between, so this repeats at most once or twice.
+    auto previous = peak.load (std::memory_order_relaxed);
+    while (level > previous && ! peak.compare_exchange_weak (previous, level, std::memory_order_relaxed))
+    {
+    }
 }
 
 void SamplerEngine::handleMidi (const juce::MidiMessage& m, const EngineParams& params, const SampleData::Ptr& sample)
@@ -179,6 +201,10 @@ void SamplerEngine::startNote (int note, float velocity, const EngineParams& par
 
     const auto vel = juce::jlimit (0.0f, 1.0f, velocity);
     v.velocityGain = 1.0f + params.velocitySens * (vel * vel - 1.0f);
+
+    // Latched too: a note stays where it started, so an automated pan places each note
+    // separately and never sweeps a sounding one.
+    v.pan = panGains (params.pan);
 
     // Start is latched at note-on (hardware-sampler semantics). End, fades and
     // pitch are read continuously, so automating them affects sounding notes.
@@ -259,6 +285,9 @@ void SamplerEngine::renderVoice (Voice& v, juce::AudioBuffer<float>& out, int st
     float* outL = out.getWritePointer (0);
     float* outR = out.getNumChannels() > 1 ? out.getWritePointer (1) : nullptr;
 
+    // On a mono output there is nowhere to pan to
+    const auto [panLeft, panRight] = outR != nullptr ? v.pan : PanGains { 1.0f, 1.0f };
+
     for (int i = startSample; i < startSample + numSamples; ++i)
     {
         if (! v.pastEnd && v.position >= endPos)
@@ -326,9 +355,9 @@ void SamplerEngine::renderVoice (Voice& v, juce::AudioBuffer<float>& out, int st
         const float l = resampler.read (left, len, v.position);
         const float r = stereoSource ? resampler.read (right, len, v.position) : l;
 
-        outL[i] += l * amp;
+        outL[i] += l * amp * panLeft;
         if (outR != nullptr)
-            outR[i] += r * amp;
+            outR[i] += r * amp * panRight;
 
         v.position += v.increment;
     }

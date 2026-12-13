@@ -31,8 +31,12 @@ inline constexpr auto decayShortest = "decayShortest";
 inline constexpr auto decayLongest  = "decayLongest";
 inline constexpr auto decayAmount   = "decayAmount";
 
+// Added in version 3
+inline constexpr auto pan = "pan";
+
 inline constexpr int version = 1;
 inline constexpr int versionDecay = 2;
+inline constexpr int versionPan = 3;
 
 inline constexpr float minDecayMs = 5.0f;
 inline constexpr float maxDecayMs = 5000.0f;
@@ -49,6 +53,22 @@ inline float decayTimeMs (float shortest, float longest, float amount) noexcept
     const auto lo = juce::jmax (minDecayMs, shortest);
     const auto hi = juce::jmax (lo, longest);
     return lo * std::pow (hi / lo, juce::jlimit (0.0f, 1.0f, amount));
+}
+
+// Pan as text, for both the host and the editor: "L 35", "C", "R 35".
+inline juce::String panToText (float value)
+{
+    const auto amount = juce::roundToInt (value * 100.0f);
+    return amount == 0 ? juce::String ("C") : (amount < 0 ? "L " : "R ") + juce::String (std::abs (amount));
+}
+
+// Accepts "L 35", "35L", "R35", "C" or a signed number, negative to the left.
+inline float panFromText (const juce::String& text)
+{
+    const auto amount = text.retainCharacters ("-.0123456789").getFloatValue() / 100.0f;
+    if (text.containsIgnoreCase ("l"))
+        return -std::abs (amount);
+    return text.containsIgnoreCase ("r") ? std::abs (amount) : amount;
 }
 
 // Logarithmic over the whole range, unlike a skewed range.
@@ -119,6 +139,12 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
     addFloat (decayShortest, "Decay Shortest", decayRange(), 20.0f, ms, versionDecay);
     addFloat (decayLongest,  "Decay Longest",  decayRange(), 300.0f, ms, versionDecay);
     addFloat (decayAmount,   "Decay Amount",   { 0.0f, 1.0f }, 1.0f, pct, versionDecay);
+
+    layout.add (std::make_unique<AudioParameterFloat> (
+        ParameterID { pan, versionPan }, "Pan", NormalisableRange<float> { -1.0f, 1.0f }, 0.0f,
+        AudioParameterFloatAttributes()
+            .withStringFromValueFunction ([] (float v, int) { return panToText (v); })
+            .withValueFromStringFunction (panFromText)));
 
     return layout;
 }

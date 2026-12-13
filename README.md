@@ -8,6 +8,8 @@ from a take. Load a sample, drag the start and end markers, shape the fades, pla
 - Waveform view with draggable markers and fade handles, zoom with the scroll wheel or pinch
 - Coarse and fine tuning with windowed-sinc resampling, optional key tracking
 - 1 to 8 voices (1 = mono choke, click-free), one-shot or gate trigger
+- Pan, fixed for each note as it starts, so automation can place every hit separately
+- Clip indicator showing how far the output went over 0 dBFS
 - The sample is saved inside your project, so it reopens even if the file has moved
 
 VST3 and AU on macOS. Built with [JUCE](https://juce.com).

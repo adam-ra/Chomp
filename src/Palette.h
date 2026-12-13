@@ -4,7 +4,7 @@
 
 // Every colour the editor draws with. Change the look here, not in the components.
 // Canary belongs to the sample and its controls, green to the decay, grey to whatever
-// is switched off or not heard.
+// is switched off or not heard. Red is only for clipping.
 namespace colours
 {
 inline const juce::Colour window   { 0xff2a2a2a };
@@ -20,4 +20,5 @@ inline const juce::Colour waveOff  { 0xff5a564c }; // parts of the sample that a
 inline const juce::Colour marker   { 0xfff4f0e4 }; // start, end and fades
 inline const juce::Colour decay    { 0xff5fb855 };
 inline const juce::Colour playhead { 0xffffffff };
+inline const juce::Colour clip     { 0xffff5a4a };
 } // namespace colours

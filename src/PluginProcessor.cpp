@@ -33,6 +33,7 @@ ChompProcessor::ChompProcessor()
     raw.decayShortest = apvts.getRawParameterValue (decayShortest);
     raw.decayLongest  = apvts.getRawParameterValue (decayLongest);
     raw.decayAmount   = apvts.getRawParameterValue (decayAmount);
+    raw.pan           = apvts.getRawParameterValue (pan);
 
     formatManager.registerBasicFormats();
     startTimer (1000); // frees samples no longer used by any voice
@@ -66,6 +67,7 @@ EngineParams ChompProcessor::readParams() const noexcept
     p.coarse       = juce::roundToInt (raw.coarse->load());
     p.fineCents    = raw.fine->load();
     p.gainDb       = raw.gain->load();
+    p.pan          = raw.pan->load();
     p.velocitySens = raw.velocity->load();
     p.maxVoices    = juce::roundToInt (raw.voices->load());
     p.trigger      = raw.trigger->load() >= 0.5f ? chomp::param::TriggerMode::gate : chomp::param::TriggerMode::oneShot;

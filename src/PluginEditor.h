@@ -56,6 +56,7 @@ private:
 
     void timerCallback() override;
     void openFileChooser();
+    void updateClipIndicator();
     void setUp (Knob&, const char* paramId, const juce::String& title, valuetext::Format);
     void setUp (Field&, const char* paramId, const juce::String& title, valuetext::Format);
     void attach (juce::Slider&, std::unique_ptr<SliderAttachment>&, const char* paramId, valuetext::Format);
@@ -77,7 +78,7 @@ private:
 
     static constexpr int largeDial = 52, smallDial = 36;
     Knob coarseKnob { largeDial }, fineKnob { smallDial }, releaseKnob { smallDial }, velocityKnob { smallDial },
-         gainKnob { largeDial };
+         panKnob { smallDial }, gainKnob { largeDial };
     Field rootField { "Root", Look::boxed }, voicesField { "Voices", Look::boxed };
 
     juce::TextButton keyTrackButton { "Key track" }, oneShotButton { "One-shot" }, gateButton { "Gate" };
@@ -87,6 +88,11 @@ private:
     juce::String sampleName, sampleLength; // as shown in the header
     juce::Rectangle<int> header, readouts, pitchPanel, playbackPanel, levelPanel;
     bool dragHover = false;
+
+    // Clip indicator in the level panel: the highest overshoot, kept for a while
+    juce::String clipText; // empty = off
+    float clipPeak = 0.0f; // linear
+    juce::uint32 lastClipTime = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ChompEditor)
 };
