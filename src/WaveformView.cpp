@@ -39,9 +39,36 @@ juce::RangedAudioParameter* WaveformView::parameterFor (Handle h) const
         case Handle::fadeOut: return s.getParameter (fadeOut);
         case Handle::inCurve:  return s.getParameter (fadeInCurve);
         case Handle::outCurve: return s.getParameter (fadeOutCurve);
+        case Handle::range:
         case Handle::none:    break;
     }
     return nullptr;
+}
+
+void WaveformView::beginGesture (Handle h)
+{
+    if (h == Handle::range)
+    {
+        beginGesture (Handle::start);
+        beginGesture (Handle::end);
+    }
+    else if (auto* p = parameterFor (h))
+    {
+        p->beginChangeGesture();
+    }
+}
+
+void WaveformView::endGesture (Handle h)
+{
+    if (h == Handle::range)
+    {
+        endGesture (Handle::start);
+        endGesture (Handle::end);
+    }
+    else if (auto* p = parameterFor (h))
+    {
+        p->endChangeGesture();
+    }
 }
 
 void WaveformView::setPlain (juce::RangedAudioParameter* p, float value)
@@ -59,6 +86,22 @@ WaveformView::Region WaveformView::region() const
     const auto fades = SamplerEngine::fitFades (plain (fadeIn) * toNorm, plain (fadeOut) * toNorm, e - s,
                                                 SamplerEngine::minEdgeFadeMs * toNorm);
     return { s, e, fades.in, fades.out };
+}
+
+float WaveformView::fadeGain (const Region& r, double n) const
+{
+    using namespace chomp::param;
+    float level = 1.0f;
+    if (n - r.start < r.fadeIn)
+        level *= SamplerEngine::fadeInGain ((float) ((n - r.start) / r.fadeIn), plain (fadeInCurve));
+    if (r.end - n < r.fadeOut)
+        level *= SamplerEngine::fadeOutGain ((float) (1.0 - (r.end - n) / r.fadeOut), plain (fadeOutCurve));
+    return level;
+}
+
+bool WaveformView::isHot (Handle h) const noexcept
+{
+    return dragging == h || (dragging == Handle::none && hovered == h);
 }
 
 double WaveformView::decayLength (float amount) const
@@ -94,27 +137,39 @@ std::optional<juce::Point<float>> WaveformView::curveHandle (Handle h) const
     return {};
 }
 
+std::optional<juce::Rectangle<float>> WaveformView::rangeBar() const
+{
+    constexpr float gap = 3.0f, minWidth = 12.0f;
+    const auto r = region();
+    const auto left = juce::jmax (0.0f, normToX (r.start) + flagSize + gap);
+    const auto right = juce::jmin ((float) getWidth(), normToX (r.end) - flagSize - gap);
+    if (right - left < minWidth)
+        return {};
+    return juce::Rectangle<float> { left, 1.0f, right - left, 6.0f }; // clear of the fade squares
+}
+
 WaveformView::Handle WaveformView::hitTestHandle (juce::Point<float> pos) const
 {
     if (processor.getSample() == nullptr)
         return Handle::none;
-
-    for (auto h : { Handle::inCurve, Handle::outCurve })
-        if (const auto centre = curveHandle (h); centre && centre->getDistanceFrom (pos) <= 8.0f)
-            return h;
 
     const auto r = region();
     const auto xs = normToX (r.start), xe = normToX (r.end);
     constexpr float tolerance = 6.0f;
     auto near = [&] (float x) { return std::abs (x - pos.x) <= tolerance; };
 
-    // Flags above, fade squares right below them, marker lines the rest of the way down:
-    // all three stay reachable when a fade is zero and its square sits on the marker.
+    // Flags and the range bar above, fade squares right below them, marker lines the rest of
+    // the way down: all stay reachable when a fade is zero and its square sits on the marker.
     if (pos.y < flagSize)
     {
         if (pos.x >= xs - tolerance && pos.x <= xs + flagSize) return Handle::start;
         if (pos.x >= xe - flagSize && pos.x <= xe + tolerance) return Handle::end;
+        if (const auto bar = rangeBar(); bar && pos.x >= bar->getX() && pos.x <= bar->getRight())
+            return Handle::range;
     }
+    for (auto h : { Handle::inCurve, Handle::outCurve })
+        if (const auto centre = curveHandle (h); centre && centre->getDistanceFrom (pos) <= 8.0f)
+            return h;
     if (pos.y <= envelopeTop + 8.0f)
     {
         if (near (normToX (r.start + r.fadeIn))) return Handle::fadeIn;
@@ -205,8 +260,19 @@ void WaveformView::drawWaveform (juce::Graphics& g, juce::Rectangle<float> area)
         }
 
         const auto n = xToNorm ((float) px);
-        g.setColour (n >= r.start && n <= heardUntil ? colours::wave : colours::waveOff);
-        g.drawVerticalLine (px, midY - hi * halfH, juce::jmax (midY - hi * halfH + 1.0f, midY - lo * halfH));
+        auto drawPeak = [&] (juce::Colour colour, float gain)
+        {
+            const auto top = midY - hi * gain * halfH;
+            g.setColour (colour);
+            g.drawVerticalLine (px, top, juce::jmax (top + 1.0f, midY - lo * gain * halfH));
+        };
+
+        // The fades shrink the coloured wave; what they take away stays visible in grey
+        const auto gain = n >= r.start && n <= heardUntil ? fadeGain (r, n) : 0.0f;
+        if (gain < 1.0f)
+            drawPeak (colours::waveOff, 1.0f);
+        if (gain > 0.0f)
+            drawPeak (colours::wave, gain);
     }
 }
 
@@ -214,7 +280,6 @@ void WaveformView::drawEnvelope (juce::Graphics& g, juce::Rectangle<float> area)
 {
     using namespace chomp::param;
     const auto r = region();
-    const auto inCurve = plain (fadeInCurve), outCurve = plain (fadeOutCurve);
     const auto bottom = area.getBottom();
     const auto x0 = juce::jmax (0.0f, normToX (r.start));
     const auto x1 = juce::jmin (area.getRight(), normToX (r.end));
@@ -225,25 +290,22 @@ void WaveformView::drawEnvelope (juce::Graphics& g, juce::Rectangle<float> area)
     // normalised to the sample like everything else here; 0 = no decay.
     auto gainAt = [&] (double n, double decay)
     {
-        float level = 1.0f;
-        if (n - r.start < r.fadeIn)
-            level *= SamplerEngine::fadeInGain ((float) ((n - r.start) / r.fadeIn), inCurve);
-        if (r.end - n < r.fadeOut)
-            level *= SamplerEngine::fadeOutGain ((float) (1.0 - (r.end - n) / r.fadeOut), outCurve);
+        auto level = fadeGain (r, n);
         if (decay > 0.0)
             level *= SamplerEngine::decayGain ((float) ((n - r.start) / decay));
         return level;
     };
 
-    auto envelope = [&] (double decay)
+    auto envelopeBetween = [&] (float from, float to, double decay)
     {
         juce::Path path;
-        path.startNewSubPath (x0, levelToY (gainAt (xToNorm (x0), decay)));
-        for (auto x = x0 + 1.0f; x < x1; x += 1.0f)
+        path.startNewSubPath (from, levelToY (gainAt (xToNorm (from), decay)));
+        for (auto x = from + 1.0f; x < to; x += 1.0f)
             path.lineTo (x, levelToY (gainAt (xToNorm (x), decay)));
-        path.lineTo (x1, levelToY (gainAt (xToNorm (x1), decay)));
+        path.lineTo (to, levelToY (gainAt (xToNorm (to), decay)));
         return path;
     };
+    auto envelope = [&] (double decay) { return envelopeBetween (x0, x1, decay); };
 
     if (const auto decayNow = decayLength (plain (decayAmount)); decayNow > 0.0)
     {
@@ -269,22 +331,42 @@ void WaveformView::drawEnvelope (juce::Graphics& g, juce::Rectangle<float> area)
         g.strokePath (line, juce::PathStrokeType (2.0f));
     }
 
-    g.setColour (colours::marker);
-    g.strokePath (envelope (0.0), juce::PathStrokeType (1.3f));
+    // Dimmed, so that the range comes first and the fades second
+    g.setColour (colours::marker.withAlpha (0.45f));
+    g.strokePath (envelope (0.0), juce::PathStrokeType (1.0f));
+
+    // A fade lights up while one of its handles is in use
+    auto highlight = [&] (double from, double to)
+    {
+        const auto left = juce::jmax (x0, normToX (from)), right = juce::jmin (x1, normToX (to));
+        if (right <= left)
+            return;
+        g.setColour (colours::marker);
+        g.strokePath (envelopeBetween (left, right, 0.0), juce::PathStrokeType (1.3f));
+    };
+    if (isHot (Handle::fadeIn) || isHot (Handle::inCurve))
+        highlight (r.start, r.start + r.fadeIn);
+    if (isHot (Handle::fadeOut) || isHot (Handle::outCurve))
+        highlight (r.end - r.fadeOut, r.end);
 }
 
 void WaveformView::drawHandles (juce::Graphics& g) const
 {
     const auto r = region();
     const auto height = (float) getHeight();
-    auto isHot = [this] (Handle h) { return dragging == h || (dragging == Handle::none && hovered == h); };
-    g.setColour (colours::marker);
 
-    // Markers, with flags pointing into the region
+    if (const auto bar = rangeBar())
+    {
+        g.setColour (colours::accent.withAlpha (isHot (Handle::range) ? 1.0f : 0.45f));
+        g.fillRect (*bar);
+    }
+
+    // Markers, with flags pointing into the region. Both light up when they move together.
+    g.setColour (colours::marker);
     for (auto [n, h, direction] : { std::tuple { r.start, Handle::start, 1.0f }, std::tuple { r.end, Handle::end, -1.0f } })
     {
         const auto x = normToX (n);
-        const auto thick = isHot (h) ? 2.5f : 1.3f;
+        const auto thick = isHot (h) || isHot (Handle::range) ? 2.5f : 1.3f;
         g.fillRect (x - thick * 0.5f, 0.0f, thick, height);
         juce::Path flag;
         flag.addTriangle (x, 0.0f, x + direction * flagSize, 0.0f, x, flagSize + 1.0f);
@@ -317,14 +399,33 @@ void WaveformView::drawHandles (juce::Graphics& g) const
 // Mouse
 // ---------------------------------------------------------------------------
 
-void WaveformView::mouseMove (const juce::MouseEvent& e)
+WaveformView::Handle WaveformView::handleFor (const juce::MouseEvent& e) const
 {
     const auto h = hitTestHandle (e.position);
+    return e.mods.isShiftDown() && (h == Handle::start || h == Handle::end) ? Handle::range : h;
+}
+
+juce::String WaveformView::getTooltip()
+{
+    if (dragging == Handle::none && (hovered == Handle::start || hovered == Handle::end))
+        return "Shift-drag to move start and end together";
+    return {};
+}
+
+void WaveformView::mouseMove (const juce::MouseEvent& e)
+{
+    updateHover (e);
+}
+
+void WaveformView::updateHover (const juce::MouseEvent& e)
+{
+    const auto h = handleFor (e);
     if (h != hovered)
     {
         hovered = h;
         const auto isCurve = h == Handle::inCurve || h == Handle::outCurve;
         setMouseCursor (h == Handle::none ? juce::MouseCursor::NormalCursor
+                        : h == Handle::range ? juce::MouseCursor::DraggingHandCursor
                         : isCurve         ? juce::MouseCursor::UpDownResizeCursor
                                           : juce::MouseCursor::LeftRightResizeCursor);
         repaint();
@@ -339,11 +440,38 @@ void WaveformView::mouseExit (const juce::MouseEvent&)
 
 void WaveformView::mouseDown (const juce::MouseEvent& e)
 {
-    dragging = hitTestHandle (e.position);
+    updateHover (e); // Shift may have changed since the mouse last moved
+    dragging = handleFor (e);
     if (dragging == Handle::inCurve || dragging == Handle::outCurve)
         grabOffsetY = curveHandle (dragging)->y - e.position.y;
-    if (auto* p = parameterFor (dragging))
-        p->beginChangeGesture();
+    if (dragging == Handle::range)
+        rangeGrab = { plain (chomp::param::start), plain (chomp::param::end), xToNorm (e.position.x) };
+    beginGesture (dragging);
+}
+
+void WaveformView::moveRange (double mouseNorm)
+{
+    // Stop at the edges of the sample rather than shrink. Measured from the grab, so the
+    // length does not drift during a long drag. Automation can leave end before start.
+    const auto [first, last] = std::minmax (rangeGrab.start, rangeGrab.end);
+    const auto shift = juce::jlimit (-first, 1.0 - last, mouseNorm - rangeGrab.mouse);
+
+    auto* s = parameterFor (Handle::start);
+    auto* e = parameterFor (Handle::end);
+    const auto newStart = (float) (rangeGrab.start + shift), newEnd = (float) (rangeGrab.end + shift);
+
+    // The audio thread may read between the two writes: move the leading edge first, so
+    // it never sees the markers crossed.
+    if (newStart > plain (chomp::param::start))
+    {
+        setPlain (e, newEnd);
+        setPlain (s, newStart);
+    }
+    else
+    {
+        setPlain (s, newStart);
+        setPlain (e, newEnd);
+    }
 }
 
 void WaveformView::mouseDrag (const juce::MouseEvent& e)
@@ -375,6 +503,7 @@ void WaveformView::mouseDrag (const juce::MouseEvent& e)
             setPlain (p, juce::jlimit (-1.0f, 1.0f, std::log2 (-std::log2 (power)) / 3.0f));
             break;
         }
+        case Handle::range:   moveRange (xToNorm (e.position.x)); break;
         case Handle::none:    break;
     }
     repaint();
@@ -382,8 +511,7 @@ void WaveformView::mouseDrag (const juce::MouseEvent& e)
 
 void WaveformView::mouseUp (const juce::MouseEvent&)
 {
-    if (auto* p = parameterFor (dragging))
-        p->endChangeGesture();
+    endGesture (dragging);
     dragging = Handle::none;
 }
 

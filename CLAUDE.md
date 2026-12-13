@@ -116,6 +116,10 @@ cmake --build build/dev --target Chomp_validate        # installed pluginval, st
   for coarse, fine, release, velocity, pan and gain. Discrete values use boxes and buttons.
 - The clip indicator (red, in the level panel) shows how far the output went over 0 dBFS and stays on for
   3 s after the last overshoot. It only warns: the output is never limited.
+- The bar between the marker flags moves start and end together, as does Shift-dragging either
+  marker. The length stays constant and the range stops at the sample edges.
+- The fade envelope line is dimmer than the start and end markers, and a fade lights up while its handles
+  are in use. The canary wave shrinks along the fades; what they take away is grey.
 - Latched controls (start, pan) say so in a tooltip only.
 - Controls without effect in the current mode (release in one-shot, decay when off) are dimmed but
   stay editable.

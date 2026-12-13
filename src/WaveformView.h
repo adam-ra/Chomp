@@ -8,12 +8,15 @@ class ChompProcessor;
 
 // Waveform with draggable start/end markers, fade handles (the squares) and fade curve
 // handles (the circles half way through each fade; double-click makes the fade linear).
-// Only what can be heard is in colour.
+// The bar between the marker flags moves start and end together, and so does Shift-dragging
+// either marker (for regions too narrow on screen to hold the bar).
+// Only what can be heard is in colour: the fades shrink the coloured wave, the rest is grey.
 // Dragging a handle writes the matching parameter with proper begin/end
 // gestures, so the host records it as automation. The decay is drawn here but edited
 // in DecayStrip. Zoom: scroll wheel or pinch,
 // pan: horizontal scroll, reset: double-click.
-class WaveformView final : public juce::Component
+class WaveformView final : public juce::Component,
+                           public juce::TooltipClient
 {
 public:
     explicit WaveformView (ChompProcessor& p);
@@ -27,12 +30,18 @@ public:
     void mouseDoubleClick (const juce::MouseEvent& e) override;
     void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
     void mouseMagnify (const juce::MouseEvent& e, float scaleFactor) override;
+    juce::String getTooltip() override;
 
 private:
-    enum class Handle { none, start, end, fadeIn, fadeOut, inCurve, outCurve };
+    enum class Handle { none, start, end, fadeIn, fadeOut, inCurve, outCurve, range };
 
     Handle hitTestHandle (juce::Point<float> pos) const;
-    juce::RangedAudioParameter* parameterFor (Handle h) const;
+    Handle handleFor (const juce::MouseEvent& e) const; // hit test plus the Shift key
+    void updateHover (const juce::MouseEvent& e);
+    juce::RangedAudioParameter* parameterFor (Handle h) const; // nullptr for range, which has two
+    void beginGesture (Handle h);
+    void endGesture (Handle h);
+    void moveRange (double mouseNorm);
     void setPlain (juce::RangedAudioParameter* p, float value);
     float plain (const char* id) const;
 
@@ -47,6 +56,9 @@ private:
     // Playback region and fade lengths, all normalised to the sample, fitted as the engine does.
     struct Region { double start, end, fadeIn, fadeOut; };
     Region region() const;
+    float fadeGain (const Region& r, double n) const; // level at a position inside the region
+
+    bool isHot (Handle h) const noexcept; // dragged, or under the mouse
 
     // Normalised to the sample, for the root note; 0 = decay is off.
     double decayLength (float amount) const;
@@ -55,11 +67,18 @@ private:
     // Where the curve handle sits, or nothing if the fade is too short on screen to hold one.
     std::optional<juce::Point<float>> curveHandle (Handle h) const;
 
+    // The visible part of the range bar, or nothing if there is no room between the flags.
+    std::optional<juce::Rectangle<float>> rangeBar() const;
+
     ChompProcessor& processor;
     double viewStart = 0.0, viewEnd = 1.0; // visible range, normalised to the sample
     Handle dragging = Handle::none, hovered = Handle::none;
 
     float grabOffsetY = 0.0f; // keeps a curve handle from jumping to the mouse when grabbed
+
+    // Where the range and the mouse were when the range was grabbed, normalised to the sample
+    struct RangeGrab { double start, end, mouse; };
+    RangeGrab rangeGrab { 0.0, 1.0, 0.0 };
 
     static constexpr float envelopeTop = 14.0f; // full level; the marker flags sit above it
     static constexpr float flagSize = 9.0f;
