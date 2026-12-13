@@ -82,3 +82,11 @@ void ChompLookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button& bu
     g.setColour (down ? colour.darker (0.15f) : highlighted ? colour.brighter (0.12f) : colour);
     g.fillRect (button.getLocalBounds());
 }
+
+void ChompLookAndFeel::drawTooltip (juce::Graphics& g, const juce::String& text, int width, int height)
+{
+    g.fillAll (colours::field);
+    g.setColour (colours::text);
+    g.setFont (font (12.0f));
+    g.drawText (text, 0, 0, width, height, juce::Justification::centred);
+}

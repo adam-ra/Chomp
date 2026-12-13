@@ -47,6 +47,13 @@ private:
         std::unique_ptr<SliderAttachment> attachment;
     };
 
+    // The artist's name in the header: brighter and underlined under the mouse
+    struct ArtistLink final : juce::HyperlinkButton
+    {
+        ArtistLink();
+        void paintButton (juce::Graphics&, bool highlighted, bool down) override;
+    };
+
     void timerCallback() override;
     void openFileChooser();
     void setUp (Knob&, const char* paramId, const juce::String& title, valuetext::Format);
@@ -58,6 +65,8 @@ private:
     WaveformView waveform;
     DecayStrip decayStrip;
     juce::TextButton loadButton { "Load" };
+    ArtistLink artistLink;
+    juce::TooltipWindow tooltipWindow { this }; // a child, so it stays inside the plugin window
     std::unique_ptr<juce::FileChooser> chooser;
 
     // Under the waveform: numbers for the handles drawn on it

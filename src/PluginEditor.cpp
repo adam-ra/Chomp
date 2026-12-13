@@ -20,6 +20,24 @@ constexpr int artistWidth = 60;
 constexpr int loadWidth = 52;
 } // namespace
 
+ChompEditor::ArtistLink::ArtistLink()
+    : HyperlinkButton (juce::String::fromUTF8 ("Adam R\xc3\xa5"), juce::URL ("https://adamra.bandcamp.com/"))
+{
+    setFont (ChompLookAndFeel::font (12.0f), false, juce::Justification::centredRight);
+    setTooltip ("Open adamra.bandcamp.com");
+    // Otherwise the space bar would open the page again after a click
+    setMouseClickGrabsKeyboardFocus (false);
+}
+
+void ChompEditor::ArtistLink::paintButton (juce::Graphics& g, bool highlighted, bool down)
+{
+    auto font = ChompLookAndFeel::font (12.0f);
+    font.setUnderline (highlighted || down);
+    g.setFont (font);
+    g.setColour (highlighted || down ? colours::text : colours::textDim);
+    g.drawText (getButtonText(), getLocalBounds(), juce::Justification::centredRight);
+}
+
 ChompEditor::ChompEditor (ChompProcessor& p)
     : AudioProcessorEditor (&p), processor (p), waveform (p), decayStrip (p.getState())
 {
@@ -33,6 +51,7 @@ ChompEditor::ChompEditor (ChompProcessor& p)
     loadButton.setColour (juce::TextButton::textColourOffId, colours::text);
     loadButton.onClick = [this] { openFileChooser(); };
     addAndMakeVisible (loadButton);
+    addAndMakeVisible (artistLink);
 
     setUp (startField, id::start, "Start", valuetext::percent (1));
     setUp (fadeInField, id::fadeIn, "Fade in", valuetext::milliseconds());
@@ -126,9 +145,7 @@ void ChompEditor::paint (juce::Graphics& g)
     g.drawText ("Chomp", top.removeFromLeft (titleWidth), juce::Justification::centredLeft);
 
     g.setFont (ChompLookAndFeel::font (12.0f));
-    g.setColour (colours::textDim);
-    g.drawText (juce::String::fromUTF8 ("Adam R\xc3\xa5"), top.removeFromRight (artistWidth),
-                juce::Justification::centredRight);
+    top.removeFromRight (artistWidth); // the link
 
     // Sample name, shortened if needed, and its length right after it
     top.removeFromLeft (loadWidth + 12);
@@ -169,6 +186,10 @@ void ChompEditor::resized()
 
     header = area.removeFromTop (headerHeight);
     loadButton.setBounds (header.withTrimmedLeft (titleWidth).withWidth (loadWidth).withSizeKeepingCentre (loadWidth, rowHeight));
+
+    artistLink.changeWidthToFitText(); // only the name itself is clickable
+    artistLink.setBounds (header.withTrimmedLeft (header.getWidth() - artistLink.getWidth())
+                              .withSizeKeepingCentre (artistLink.getWidth(), rowHeight));
 
     auto panels = area.removeFromBottom (panelHeight);
     area.removeFromBottom (gap);
