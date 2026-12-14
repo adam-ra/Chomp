@@ -42,7 +42,13 @@ public:
     bool loadSampleFromFile (const juce::File& file);
     SampleData::Ptr getSample() const;
     juce::AudioProcessorValueTreeState& getState() noexcept { return apvts; }
+
+    // The bite being edited. Not a parameter, but saved with the project.
+    int getSelectedBite() const;
+    void setSelectedBite (int bite);
+
     double getPlayheadPosition() const noexcept { return engine.getDisplayPosition(); }
+    juce::uint32 getSoundingBites() const noexcept { return engine.getSoundingBites(); }
     float takeOutputPeak() noexcept { return engine.takePeak(); }
     juce::AudioFormatManager& getFormatManager() noexcept { return formatManager; }
 
@@ -55,12 +61,6 @@ private:
 
     struct RawParams
     {
-        std::atomic<float>* start = nullptr;
-        std::atomic<float>* end = nullptr;
-        std::atomic<float>* fadeIn = nullptr;
-        std::atomic<float>* fadeInCurve = nullptr;
-        std::atomic<float>* fadeOut = nullptr;
-        std::atomic<float>* fadeOutCurve = nullptr;
         std::atomic<float>* coarse = nullptr;
         std::atomic<float>* fine = nullptr;
         std::atomic<float>* gain = nullptr;
@@ -68,13 +68,16 @@ private:
         std::atomic<float>* voices = nullptr;
         std::atomic<float>* trigger = nullptr;
         std::atomic<float>* release = nullptr;
-        std::atomic<float>* keyTrack = nullptr;
+        std::atomic<float>* keys = nullptr;
         std::atomic<float>* rootNote = nullptr;
         std::atomic<float>* decayOn = nullptr;
         std::atomic<float>* decayShortest = nullptr;
         std::atomic<float>* decayLongest = nullptr;
         std::atomic<float>* decayAmount = nullptr;
         std::atomic<float>* pan = nullptr;
+
+        // Indexed by bite, then by chomp::param::BiteField
+        std::array<std::array<std::atomic<float>*, chomp::param::numBiteFields>, chomp::param::numBites> bites {};
     } raw;
 
     SamplerEngine engine;

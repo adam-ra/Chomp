@@ -2,6 +2,7 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
+#include <array>
 #include <cmath>
 
 // All parameter IDs live here. Once a version has been used in a saved project,
@@ -9,39 +10,67 @@
 // normalised value. Add new parameters with a higher version hint instead.
 namespace chomp::param
 {
-inline constexpr auto start        = "start";
-inline constexpr auto end          = "end";
-inline constexpr auto fadeIn       = "fadeIn";
-inline constexpr auto fadeInCurve  = "fadeInCurve";
-inline constexpr auto fadeOut      = "fadeOut";
-inline constexpr auto fadeOutCurve = "fadeOutCurve";
+inline constexpr auto keys         = "keys";
+inline constexpr auto rootNote     = "rootNote";
 inline constexpr auto coarse       = "coarse";
 inline constexpr auto fine         = "fine";
-inline constexpr auto gain         = "gain";
-inline constexpr auto velocity     = "velocity";
-inline constexpr auto voices       = "voices";
 inline constexpr auto trigger      = "trigger";
+inline constexpr auto voices       = "voices";
 inline constexpr auto release      = "release";
-inline constexpr auto keyTrack     = "keyTrack";
-inline constexpr auto rootNote     = "rootNote";
-
-// Added in version 2
+inline constexpr auto velocity     = "velocity";
+inline constexpr auto pan          = "pan";
+inline constexpr auto gain         = "gain";
 inline constexpr auto decayOn       = "decayOn";
 inline constexpr auto decayShortest = "decayShortest";
 inline constexpr auto decayLongest  = "decayLongest";
 inline constexpr auto decayAmount   = "decayAmount";
 
-// Added in version 3
-inline constexpr auto pan = "pan";
-
 inline constexpr int version = 1;
-inline constexpr int versionDecay = 2;
-inline constexpr int versionPan = 3;
+
+// Bites: regions of the sample, named after the white keys that play them.
+inline constexpr int numBites = 7;
+inline constexpr std::array<const char*, numBites> biteNames { "C", "D", "E", "F", "G", "A", "B" };
+
+// What each bite has of its own. The order is also the order in the host's list.
+enum class BiteField { start, end, fadeIn, fadeInCurve, fadeOut, fadeOutCurve, gain, tune };
+inline constexpr int numBiteFields = 8;
+
+// Parameter ID of one setting of one bite, such as "biteCStart". From a table, because
+// the editor asks for these often while drawing.
+inline const juce::String& biteId (int bite, BiteField field)
+{
+    static const auto ids = []
+    {
+        constexpr std::array<const char*, numBiteFields> suffixes { "Start", "End", "FadeIn", "FadeInCurve",
+                                                                    "FadeOut", "FadeOutCurve", "Gain", "Tune" };
+        std::array<std::array<juce::String, numBiteFields>, numBites> table;
+        for (size_t b = 0; b < table.size(); ++b)
+            for (size_t f = 0; f < suffixes.size(); ++f)
+                table[b][f] = juce::String ("bite") + biteNames[b] + suffixes[f];
+        return table;
+    }();
+    return ids[(size_t) bite][(size_t) field];
+}
+
+// The bite played by a note: white keys C to B in any octave, or -1 for black keys.
+inline int biteForNote (int note) noexcept
+{
+    constexpr std::array<int, 12> map { 0, -1, 1, -1, 2, 3, -1, 4, -1, 5, -1, 6 };
+    return map[(size_t) (note % 12)];
+}
+
+// A bite that has not been placed has its end at the very start of the sample.
+// Not "start >= end": automation or a typed value may cross the markers for a while.
+inline bool isBitePlaced (float endNorm) noexcept { return endNorm > 0.0f; }
 
 inline constexpr float minDecayMs = 5.0f;
 inline constexpr float maxDecayMs = 5000.0f;
 
 enum class TriggerMode { oneShot = 0, gate = 1 };
+
+// What the keys do: play bite C at the pitch of the key, play bite C always at the same
+// pitch, or play a different bite on each white key.
+enum class KeysMode { pitch = 0, fixed = 1, bites = 2 };
 
 // The decay time that is actually used: `amount` (0..1) moves between shortest and
 // longest along a logarithmic time scale, so equal movements give equal ratios and
@@ -90,61 +119,74 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
     auto bipolar = [] (float v, int) { return String (v, 2); };
 
     auto addFloat = [&] (const char* id, const char* name, NormalisableRange<float> range, float def,
-                         std::function<String (float, int)> toText, int versionHint = version)
+                         std::function<String (float, int)> toText)
     {
         layout.add (std::make_unique<AudioParameterFloat> (
-            ParameterID { id, versionHint }, name, range, def,
+            ParameterID { id, version }, name, range, def,
             AudioParameterFloatAttributes().withStringFromValueFunction (std::move (toText))));
     };
 
-    // Positions are normalised to the whole sample (0 = first frame, 1 = last).
-    // Continuous range (no interval) so automation is not quantised.
-    addFloat (start, "Start", { 0.0f, 1.0f }, 0.0f, pct);
-    addFloat (end,   "End",   { 0.0f, 1.0f }, 1.0f, pct);
+    // Global settings first, then the bites
+    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { keys, version }, "Keys",
+                                                        StringArray { "Pitch", "Fixed", "Bites" }, 0));
+    layout.add (std::make_unique<AudioParameterInt> (ParameterID { rootNote, version }, "Root Note", 0, 127, 60,
+                    AudioParameterIntAttributes().withStringFromValueFunction (
+                        [] (int v, int) { return MidiMessage::getMidiNoteName (v, true, true, 3); })));
+    layout.add (std::make_unique<AudioParameterInt> (ParameterID { coarse, version }, "Coarse", -48, 48, 0,
+                                                     AudioParameterIntAttributes().withLabel ("st")));
+    addFloat (fine, "Fine", { -100.0f, 100.0f }, 0.0f, [] (float v, int) { return String (v, 1) + " ct"; });
+
+    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { trigger, version }, "Trigger",
+                                                        StringArray { "One-shot", "Gate" }, 0));
+    layout.add (std::make_unique<AudioParameterInt> (ParameterID { voices, version }, "Voices", 1, 8, 1));
+    NormalisableRange<float> relRange { 1.0f, 5000.0f };
+    relRange.setSkewForCentre (100.0f);
+    addFloat (release, "Release", relRange, 20.0f, ms);
+
+    addFloat (velocity, "Velocity", { 0.0f, 1.0f }, 1.0f, pct);
+    layout.add (std::make_unique<AudioParameterFloat> (
+        ParameterID { pan, version }, "Pan", NormalisableRange<float> { -1.0f, 1.0f }, 0.0f,
+        AudioParameterFloatAttributes()
+            .withStringFromValueFunction ([] (float v, int) { return panToText (v); })
+            .withValueFromStringFunction (panFromText)));
+    addFloat (gain, "Gain", { -48.0f, 12.0f }, 0.0f, [] (float v, int) { return String (v, 1) + " dB"; });
+
+    // Decay runs from note-on in real time, so it keeps its length whatever the pitch.
+    layout.add (std::make_unique<AudioParameterBool> (ParameterID { decayOn, version }, "Decay On", false));
+    addFloat (decayShortest, "Decay Shortest", decayRange(), 20.0f, ms);
+    addFloat (decayLongest,  "Decay Longest",  decayRange(), 300.0f, ms);
+    addFloat (decayAmount,   "Decay Amount",   { 0.0f, 1.0f }, 1.0f, pct);
 
     // Fades are measured in source-sample time, so they stay glued to the waveform
     // whatever the playback pitch.
     NormalisableRange<float> fadeRange { 0.0f, 5000.0f };
     fadeRange.setSkewForCentre (100.0f);
-    addFloat (fadeIn,  "Fade In",  fadeRange, 0.0f, ms);
-    addFloat (fadeOut, "Fade Out", fadeRange, 0.0f, ms);
 
-    // -1 = fast (logarithmic-ish), 0 = linear, +1 = slow (exponential-ish)
-    addFloat (fadeInCurve,  "Fade In Curve",  { -1.0f, 1.0f }, 0.0f, bipolar);
-    addFloat (fadeOutCurve, "Fade Out Curve", { -1.0f, 1.0f }, 0.0f, bipolar);
+    for (int bite = 0; bite < numBites; ++bite)
+    {
+        auto add = [&] (BiteField field, const char* name, NormalisableRange<float> range, float def,
+                        std::function<String (float, int)> toText)
+        {
+            addFloat (biteId (bite, field).toRawUTF8(), (String (biteNames[(size_t) bite]) + " " + name).toRawUTF8(),
+                      range, def, std::move (toText));
+        };
 
-    layout.add (std::make_unique<AudioParameterInt> (ParameterID { coarse, version }, "Coarse", -48, 48, 0,
-                                                     AudioParameterIntAttributes().withLabel ("st")));
-    addFloat (fine, "Fine", { -100.0f, 100.0f }, 0.0f, [] (float v, int) { return String (v, 1) + " ct"; });
+        // Positions are normalised to the whole sample (0 = first frame, 1 = last).
+        // Continuous range (no interval) so automation is not quantised.
+        // Bite C starts as the whole sample, the others are not placed yet.
+        add (BiteField::start, "Start", { 0.0f, 1.0f }, 0.0f, pct);
+        add (BiteField::end,   "End",   { 0.0f, 1.0f }, bite == 0 ? 1.0f : 0.0f, pct);
 
-    addFloat (gain, "Gain", { -48.0f, 12.0f }, 0.0f, [] (float v, int) { return String (v, 1) + " dB"; });
-    addFloat (velocity, "Velocity", { 0.0f, 1.0f }, 1.0f, pct);
+        // Curves: 0 = linear, positive = gentle start and steep finish, negative = the opposite
+        add (BiteField::fadeIn,       "Fade In",        fadeRange, 0.0f, ms);
+        add (BiteField::fadeInCurve,  "Fade In Curve",  { -1.0f, 1.0f }, 0.0f, bipolar);
+        add (BiteField::fadeOut,      "Fade Out",       fadeRange, 0.0f, ms);
+        add (BiteField::fadeOutCurve, "Fade Out Curve", { -1.0f, 1.0f }, 0.0f, bipolar);
 
-    layout.add (std::make_unique<AudioParameterInt> (ParameterID { voices, version }, "Voices", 1, 8, 1));
-    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { trigger, version }, "Trigger",
-                                                        StringArray { "One-shot", "Gate" }, 0));
-
-    NormalisableRange<float> relRange { 1.0f, 5000.0f };
-    relRange.setSkewForCentre (100.0f);
-    addFloat (release, "Release", relRange, 20.0f, ms);
-
-    layout.add (std::make_unique<AudioParameterBool> (ParameterID { keyTrack, version }, "Key Track", true));
-    layout.add (std::make_unique<AudioParameterInt> (ParameterID { rootNote, version }, "Root Note", 0, 127, 60,
-                    AudioParameterIntAttributes().withStringFromValueFunction (
-                        [] (int v, int) { return MidiMessage::getMidiNoteName (v, true, true, 3); })));
-
-    // Decay runs from note-on in real time, so it keeps its length whatever the pitch.
-    // Off by default: projects saved before it existed must sound the same.
-    layout.add (std::make_unique<AudioParameterBool> (ParameterID { decayOn, versionDecay }, "Decay On", false));
-    addFloat (decayShortest, "Decay Shortest", decayRange(), 20.0f, ms, versionDecay);
-    addFloat (decayLongest,  "Decay Longest",  decayRange(), 300.0f, ms, versionDecay);
-    addFloat (decayAmount,   "Decay Amount",   { 0.0f, 1.0f }, 1.0f, pct, versionDecay);
-
-    layout.add (std::make_unique<AudioParameterFloat> (
-        ParameterID { pan, versionPan }, "Pan", NormalisableRange<float> { -1.0f, 1.0f }, 0.0f,
-        AudioParameterFloatAttributes()
-            .withStringFromValueFunction ([] (float v, int) { return panToText (v); })
-            .withValueFromStringFunction (panFromText)));
+        // Only used when the keys play bites
+        add (BiteField::gain, "Gain", { -24.0f, 24.0f }, 0.0f, [] (float v, int) { return String (v, 1) + " dB"; });
+        add (BiteField::tune, "Tune", { -24.0f, 24.0f }, 0.0f, [] (float v, int) { return String (v, 2) + " st"; });
+    }
 
     return layout;
 }

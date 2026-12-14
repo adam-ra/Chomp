@@ -72,7 +72,7 @@ int main()
         engine.prepare (rate, 8192);
         EngineParams p;
         p.maxVoices = 1;
-        p.startNorm = 0.3f; // retrigger lands on a different phase than the sounding note
+        p.bites[0].startNorm = 0.3f; // retrigger lands on a different phase than the sounding note
         juce::MidiBuffer midi;
         midi.addEvent (juce::MidiMessage::noteOn (1, 60, 1.0f), 0);
         midi.addEvent (juce::MidiMessage::noteOn (1, 60, 1.0f), 1037);
@@ -86,7 +86,7 @@ int main()
         SamplerEngine engine;
         engine.prepare (rate, 9600);
         EngineParams p;
-        p.endNorm = 0.1f; // 0.1 s = 4800 frames
+        p.bites[0].endNorm = 0.1f; // 0.1 s = 4800 frames
         juce::MidiBuffer midi;
         midi.addEvent (juce::MidiMessage::noteOn (1, 60, 1.0f), 0);
         const auto out = render (engine, p, sine, midi, 9600);
@@ -99,7 +99,7 @@ int main()
         SamplerEngine engine;
         engine.prepare (rate, 9600);
         EngineParams p;
-        p.endNorm = 0.1f;
+        p.bites[0].endNorm = 0.1f;
         p.coarse = 12;
         juce::MidiBuffer midi;
         midi.addEvent (juce::MidiMessage::noteOn (1, 60, 1.0f), 0);
@@ -113,7 +113,7 @@ int main()
         engine.prepare (rate, 4096);
         EngineParams p;
         p.maxVoices = 2;
-        p.keyTrack = false;
+        p.keys = chomp::param::KeysMode::fixed;
         juce::MidiBuffer midi;
         midi.addEvent (juce::MidiMessage::noteOn (1, 60, 1.0f), 0);
         midi.addEvent (juce::MidiMessage::noteOn (1, 60, 1.0f), 0);
@@ -146,8 +146,8 @@ int main()
         midi.addEvent (juce::MidiMessage::noteOn (1, 60, 1.0f), 0);
         const auto first = render (engine, p, sine, midi, 4000);
 
-        p.endNorm = 0.01f;   // 480 frames: far behind the playhead at ~4000
-        p.startNorm = 0.5f;  // must not affect the sounding note
+        p.bites[0].endNorm = 0.01f;   // 480 frames: far behind the playhead at ~4000
+        p.bites[0].startNorm = 0.5f;  // must not affect the sounding note
         const auto second = render (engine, p, sine, {}, 4000);
 
         juce::AudioBuffer<float> joined (1, 8000);
@@ -169,9 +169,9 @@ int main()
         engine.prepare (rate, 9600);
         EngineParams p;
         const auto lastFrame = (double) (sine->getLength() - 1);
-        p.startNorm = (float) (rate * 66.25 / 220.0 / lastFrame); // crest of the sine
-        p.endNorm = p.startNorm + 0.1f;
-        p.fadeOutMs = 5000.0f;
+        p.bites[0].startNorm = (float) (rate * 66.25 / 220.0 / lastFrame); // crest of the sine
+        p.bites[0].endNorm = p.bites[0].startNorm + 0.1f;
+        p.bites[0].fadeOutMs = 5000.0f;
         juce::MidiBuffer midi;
         midi.addEvent (juce::MidiMessage::noteOn (1, 60, 1.0f), 100);
         const auto out = render (engine, p, sine, midi, 9600);
@@ -213,7 +213,7 @@ int main()
         SamplerEngine engine;
         engine.prepare (rate, 4096);
         EngineParams p;
-        p.startNorm = (float) (rate * 66.25 / 220.0 / (sine->getLength() - 1));
+        p.bites[0].startNorm = (float) (rate * 66.25 / 220.0 / (sine->getLength() - 1));
         p.decayOn = true;
         p.decayMs = chomp::param::minDecayMs;
         juce::MidiBuffer midi;
@@ -315,12 +315,128 @@ int main()
         juce::MidiBuffer midi;
         midi.addEvent (juce::MidiMessage::noteOn (1, 60, 1.0f), 0);
         const auto out = render (engine, p, sine, midi, 4096);
-        p.endNorm = 0.0f; // ends the note, so the last block is silent
+        p.bites[0].endNorm = 0.0f; // ends the note, so the last block is silent
         render (engine, p, sine, {}, 4096);
         render (engine, p, sine, {}, 4096);
         const auto peak = engine.takePeak();
         check (peak > 1.5f && peak >= out.getMagnitude (1, 0, 4096), "output peak is kept until it is read");
         check (engine.takePeak() == 0.0f, "...and then starts again from zero");
+    }
+
+    // Bites: every white key plays its own region in any octave, always at the same pitch
+    using chomp::param::KeysMode;
+    {
+        // Silence everywhere except in the region of bite E, so that only E can be heard
+        auto marked = makeSine (1.0, 220.0, 0.9f);
+        marked->audio.clear (0, 0, 19200);
+        marked->audio.clear (0, 24000, marked->getLength() - 24000);
+
+        EngineParams p;
+        p.keys = KeysMode::bites;
+        p.bites[0].endNorm = 0.1f;
+        p.bites[1].startNorm = 0.2f;
+        p.bites[1].endNorm = 0.3f;
+        p.bites[2].startNorm = 0.4f;
+        p.bites[2].endNorm = 0.5f; // 4800 frames; the others are not placed
+
+        auto play = [&] (const SampleData::Ptr& s, int note)
+        {
+            SamplerEngine engine;
+            engine.prepare (rate, 9600);
+            juce::MidiBuffer midi;
+            midi.addEvent (juce::MidiMessage::noteOn (1, note, 1.0f), 0);
+            return render (engine, p, s, midi, 9600);
+        };
+
+        bool onlyE = true, sameLength = true;
+        for (int note = 0; note < 128; ++note)
+        {
+            const auto out = play (marked, note);
+            onlyE = onlyE && (out.getMagnitude (0, 0, 9600) > 0.5f) == (note % 12 == 4);
+            sameLength = sameLength && peakAfter (out, 4810) == 0.0f;
+        }
+        check (onlyE, "bites: a white key plays its own region in every octave");
+        check (sameLength, "...at a pitch that does not depend on the octave");
+
+        bool silent = true;
+        for (const int note : { 61, 63, 66, 68, 70, 65, 67, 69, 71 })
+            silent = silent && play (sine, note).getMagnitude (0, 0, 9600) == 0.0f;
+        check (silent, "black keys and bites that are not placed are silent");
+
+        p.bites[2].tune = 12.0f;
+        p.bites[2].gainDb = -6.0f;
+        const auto tuned = play (sine, 64);
+        check (peakAfter (tuned, 2410) == 0.0f && tuned.getMagnitude (0, 1000, 1200) > 0.25f, "bite tune changes the pitch");
+        check (std::abs (tuned.getMagnitude (0, 300, 1800) - 0.9f * centreGain * 0.501f) < 0.01f, "bite gain changes the level");
+        check (peakAfter (play (sine, 60), 4700) > 0.0f
+                   && std::abs (play (sine, 60).getMagnitude (0, 300, 4000) - 0.9f * centreGain) < 0.01f,
+               "...of that bite only");
+
+        // Bite gain and tune are out of the editor's sight in the other modes, so they must not apply
+        for (const auto keys : { KeysMode::pitch, KeysMode::fixed })
+        {
+            p.keys = keys;
+            p.bites[0].tune = 12.0f;
+            p.bites[0].gainDb = -24.0f;
+            const auto out = play (sine, 60);
+            check (out.getMagnitude (0, 3000, 1500) > 0.6f, "bite gain and tune are ignored outside bites mode");
+        }
+    }
+
+    // With one voice, bites cut each other off without a click; a silent key cuts nothing
+    {
+        SamplerEngine engine;
+        engine.prepare (rate, 8192);
+        EngineParams p;
+        p.keys = KeysMode::bites;
+        p.bites[1].startNorm = 0.5037f;
+        p.bites[1].endNorm = 0.9f;
+        juce::MidiBuffer midi;
+        midi.addEvent (juce::MidiMessage::noteOn (1, 60, 1.0f), 0);
+        midi.addEvent (juce::MidiMessage::noteOn (1, 61, 1.0f), 1000);
+        midi.addEvent (juce::MidiMessage::noteOn (1, 64, 1.0f), 1500);
+        const auto first = render (engine, p, sine, midi, 4000);
+        check (first.getMagnitude (0, 3000, 1000) > 0.6f, "a silent key does not cut a sounding bite");
+        check (engine.getSoundingBites() == 1u, "the sounding bite is reported");
+
+        juce::MidiBuffer next;
+        next.addEvent (juce::MidiMessage::noteOn (1, 62, 1.0f), 37);
+        const auto second = render (engine, p, sine, next, 4000);
+        check (maxStep (second) < 0.08f, "one bite cuts another without a click");
+        check (engine.getSoundingBites() == 2u, "...and replaces it");
+        check (second.getMagnitude (0, 1000, 3000) < 0.9f * centreGain + 0.01f, "...so they do not add up");
+    }
+
+    // Bite gain, clearing a bite, and the keys mode can all change under a sounding note
+    {
+        SamplerEngine engine;
+        engine.prepare (rate, 1091);
+        EngineParams p;
+        p.keys = KeysMode::bites;
+        p.bites[1].startNorm = 0.25f;
+        p.bites[1].endNorm = 1.0f;
+        p.bites[0].endNorm = 0.1f;
+        juce::MidiBuffer noteOn;
+        noteOn.addEvent (juce::MidiMessage::noteOn (1, 62, 1.0f), 0);
+
+        // Blocks of five quarter cycles: they meet away from the zero crossings
+        constexpr int block = 1091;
+        juce::AudioBuffer<float> joined (1, 5 * block);
+        for (int i = 0; i < 5; ++i)
+        {
+            if (i == 1) p.bites[1].gainDb = -24.0f;
+            if (i == 2) p.bites[1].gainDb = 0.0f;
+            if (i == 3) p.keys = KeysMode::pitch; // would play bite C, two semitones up
+            if (i == 4) p.bites[1] = {};          // cleared
+            joined.copyFrom (0, i * block, render (engine, p, sine, i == 0 ? noteOn : juce::MidiBuffer(), block), 0, 0, block);
+        }
+        check (maxStep (joined) < 0.08f, "changing a sounding bite is click-free");
+
+        const auto at = 3 * block + 500;
+        const auto expected = centreGain * 0.9f
+                            * (float) std::sin (2.0 * std::numbers::pi * 220.0 * (0.25 * (sine->getLength() - 1) + at) / rate);
+        check (std::abs (joined.getSample (0, at) - expected) < 0.02f, "switching the keys mode does not affect a sounding bite");
+        check (peakAfter (joined, 4 * block + 260) == 0.0f, "clearing a sounding bite fades it out");
     }
 
     std::printf ("\n%d failure(s)\n", failures);

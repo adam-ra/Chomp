@@ -3,6 +3,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include "BiteTabs.h"
 #include "ChompLookAndFeel.h"
 #include "DecayStrip.h"
 #include "PluginProcessor.h"
@@ -57,12 +58,16 @@ private:
     void timerCallback() override;
     void openFileChooser();
     void updateClipIndicator();
+    void updateBites();          // follows the keys mode, the selected bite and what is sounding
+    void attachBite (int bite);  // points the fields under the waveform at a bite
+    void clearBite (int bite);
     void setUp (Knob&, const char* paramId, const juce::String& title, valuetext::Format);
-    void setUp (Field&, const char* paramId, const juce::String& title, valuetext::Format);
-    void attach (juce::Slider&, std::unique_ptr<SliderAttachment>&, const char* paramId, valuetext::Format);
+    void setUp (Field&, const juce::String& paramId, const juce::String& title, valuetext::Format);
+    void attach (juce::Slider&, std::unique_ptr<SliderAttachment>&, const juce::String& paramId, valuetext::Format);
 
     ChompLookAndFeel lookAndFeel; // first, so it outlives the components using it
     ChompProcessor& processor;
+    BiteTabs biteTabs;
     WaveformView waveform;
     DecayStrip decayStrip;
     juce::TextButton loadButton { "Load" };
@@ -74,6 +79,7 @@ private:
     using Look = ValueField::Look;
     Field startField { "Start", Look::plainLeft }, fadeInField { "Fade in", Look::plainLeft },
           inCurveField { "Curve", Look::plainLeft }, outCurveField { "Curve", Look::plainRight },
+          biteGainField { "Gain", Look::plainLeft }, biteTuneField { "Tune", Look::plainLeft },
           fadeOutField { "Fade out", Look::plainRight }, endField { "End", Look::plainRight };
 
     static constexpr int largeDial = 52, smallDial = 36;
@@ -81,8 +87,12 @@ private:
          panKnob { smallDial }, gainKnob { largeDial };
     Field rootField { "Root", Look::boxed }, voicesField { "Voices", Look::boxed };
 
-    juce::TextButton keyTrackButton { "Key track" }, oneShotButton { "One-shot" }, gateButton { "Gate" };
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> keyTrackAttachment;
+    int attachedBite = -1;
+    bool bitesMode = false;
+
+    std::array<juce::TextButton, 3> keysButtons; // in the order of chomp::param::KeysMode
+    std::unique_ptr<juce::ParameterAttachment> keysAttachment;
+    juce::TextButton oneShotButton { "One-shot" }, gateButton { "Gate" };
     std::unique_ptr<juce::ParameterAttachment> triggerAttachment;
 
     juce::String sampleName, sampleLength; // as shown in the header

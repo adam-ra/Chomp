@@ -1,10 +1,15 @@
 #include "WaveformView.h"
 
+#include <algorithm>
+#include <numeric>
+
 #include "ChompLookAndFeel.h"
 #include "Palette.h"
 #include "Parameters.h"
 #include "PluginProcessor.h"
 #include "SamplerEngine.h"
+
+using chomp::param::BiteField;
 
 WaveformView::WaveformView (ChompProcessor& p) : processor (p) {}
 
@@ -22,23 +27,71 @@ float WaveformView::normToX (double n) const noexcept
     return (float) ((n - viewStart) / (viewEnd - viewStart) * getWidth());
 }
 
-float WaveformView::plain (const char* id) const
+float WaveformView::plain (const juce::String& id) const
 {
     return processor.getState().getRawParameterValue (id)->load();
 }
 
+bool WaveformView::hasBite() const
+{
+    return processor.getSample() != nullptr && (! allBites || chomp::param::isBitePlaced (plain (BiteField::end)));
+}
+
+void WaveformView::setBite (int newBite, bool showAllBites)
+{
+    if (newBite == bite && showAllBites == allBites)
+        return;
+
+    endGesture (dragging); // while `bite` still tells which parameters it belongs to
+    dragging = hovered = Handle::none;
+    bite = newBite;
+    allBites = showAllBites;
+    repaint();
+}
+
+void WaveformView::placeBite (int newBite)
+{
+    const auto sample = processor.getSample();
+    if (sample == nullptr)
+        return;
+
+    // Bite C counts only once it has been narrowed down: it starts as the whole sample
+    double lastEnd = 0.0;
+    for (int i = 0; i < chomp::param::numBites; ++i)
+    {
+        const double s = plain (chomp::param::biteId (i, BiteField::start));
+        const double e = plain (chomp::param::biteId (i, BiteField::end));
+        if (i != newBite && ! (s <= 0.0 && e >= 1.0))
+            lastEnd = juce::jmax (lastEnd, e);
+    }
+
+    const auto span = viewEnd - viewStart;
+    const auto length = juce::jmin (1.0, juce::jmax (span * 0.12, 0.001 / sample->getLengthSeconds()));
+    auto start = lastEnd > 0.0 ? lastEnd + span * 0.01 : 0.0;
+    if (start < viewStart || start + length > viewEnd)
+        start = juce::jlimit (0.0, 1.0 - length, viewStart + (span - length) * 0.5);
+
+    for (auto [field, value] : { std::pair { BiteField::start, start }, std::pair { BiteField::end, start + length } })
+    {
+        auto* p = processor.getState().getParameter (chomp::param::biteId (newBite, field));
+        p->beginChangeGesture();
+        setPlain (p, (float) value);
+        p->endChangeGesture();
+    }
+    repaint();
+}
+
 juce::RangedAudioParameter* WaveformView::parameterFor (Handle h) const
 {
-    using namespace chomp::param;
-    auto& s = processor.getState();
+    auto get = [this] (BiteField f) { return processor.getState().getParameter (chomp::param::biteId (bite, f)); };
     switch (h)
     {
-        case Handle::start:   return s.getParameter (start);
-        case Handle::end:     return s.getParameter (end);
-        case Handle::fadeIn:  return s.getParameter (fadeIn);
-        case Handle::fadeOut: return s.getParameter (fadeOut);
-        case Handle::inCurve:  return s.getParameter (fadeInCurve);
-        case Handle::outCurve: return s.getParameter (fadeOutCurve);
+        case Handle::start:   return get (BiteField::start);
+        case Handle::end:     return get (BiteField::end);
+        case Handle::fadeIn:  return get (BiteField::fadeIn);
+        case Handle::fadeOut: return get (BiteField::fadeOut);
+        case Handle::inCurve:  return get (BiteField::fadeInCurve);
+        case Handle::outCurve: return get (BiteField::fadeOutCurve);
         case Handle::range:
         case Handle::none:    break;
     }
@@ -81,9 +134,9 @@ WaveformView::Region WaveformView::region() const
 {
     using namespace chomp::param;
     const auto toNorm = 0.001 / processor.getSample()->getLengthSeconds(); // ms to normalised
-    const double s = plain (start);
-    const double e = juce::jmax (s + SamplerEngine::minRegionMs * toNorm, (double) plain (end));
-    const auto fades = SamplerEngine::fitFades (plain (fadeIn) * toNorm, plain (fadeOut) * toNorm, e - s,
+    const double s = plain (BiteField::start);
+    const double e = juce::jmax (s + SamplerEngine::minRegionMs * toNorm, (double) plain (BiteField::end));
+    const auto fades = SamplerEngine::fitFades (plain (BiteField::fadeIn) * toNorm, plain (BiteField::fadeOut) * toNorm, e - s,
                                                 SamplerEngine::minEdgeFadeMs * toNorm);
     return { s, e, fades.in, fades.out };
 }
@@ -93,9 +146,9 @@ float WaveformView::fadeGain (const Region& r, double n) const
     using namespace chomp::param;
     float level = 1.0f;
     if (n - r.start < r.fadeIn)
-        level *= SamplerEngine::fadeInGain ((float) ((n - r.start) / r.fadeIn), plain (fadeInCurve));
+        level *= SamplerEngine::fadeInGain ((float) ((n - r.start) / r.fadeIn), plain (BiteField::fadeInCurve));
     if (r.end - n < r.fadeOut)
-        level *= SamplerEngine::fadeOutGain ((float) (1.0 - (r.end - n) / r.fadeOut), plain (fadeOutCurve));
+        level *= SamplerEngine::fadeOutGain ((float) (1.0 - (r.end - n) / r.fadeOut), plain (BiteField::fadeOutCurve));
     return level;
 }
 
@@ -112,14 +165,77 @@ double WaveformView::decayLength (float amount) const
 
     // Decay runs in real time, the waveform in source time: a note pitched up covers
     // more of the waveform before it dies away.
-    const auto ratio = std::exp2 ((plain (coarse) + plain (fine) / 100.0) / 12.0);
+    const auto tuning = allBites ? plain (BiteField::tune) : 0.0f;
+    const auto ratio = std::exp2 ((plain (coarse) + plain (fine) / 100.0 + tuning) / 12.0);
     return decayTimeMs (plain (decayShortest), plain (decayLongest), amount) * 0.001 * ratio
          / processor.getSample()->getLengthSeconds();
 }
 
 float WaveformView::levelToY (float level) const noexcept
 {
-    return (float) getHeight() - level * ((float) getHeight() - envelopeTop);
+    return waveBottom() - level * (waveBottom() - envelopeTop);
+}
+
+void WaveformView::updateBiteRows()
+{
+    if (dragging != Handle::none)
+        return;
+
+    numBiteRows = 0;
+    if (! allBites || processor.getSample() == nullptr)
+        return;
+
+    auto startOf = [this] (int i) { return plain (chomp::param::biteId (i, BiteField::start)); };
+    auto endOf = [this] (int i) { return plain (chomp::param::biteId (i, BiteField::end)); };
+
+    std::array<int, chomp::param::numBites> order;
+    std::iota (order.begin(), order.end(), 0);
+    std::stable_sort (order.begin(), order.end(), [&] (int a, int b) { return startOf (a) < startOf (b); });
+
+    // Each bite goes into the first row with room. Never more than a third of the height:
+    // beyond that the last row is shared.
+    const auto maxRows = juce::jlimit (1, chomp::param::numBites, (int) ((float) getHeight() / (3.0f * biteRowHeight)));
+    std::array<float, chomp::param::numBites> rowEnds {};
+    numBiteRows = 1;
+    for (const auto i : order)
+    {
+        if (! chomp::param::isBitePlaced (endOf (i)))
+            continue;
+        int row = 0;
+        while (row < maxRows - 1 && startOf (i) < rowEnds[(size_t) row])
+            ++row;
+        biteRows[(size_t) i] = row;
+        rowEnds[(size_t) row] = juce::jmax (rowEnds[(size_t) row], endOf (i));
+        numBiteRows = juce::jmax (numBiteRows, row + 1);
+    }
+}
+
+float WaveformView::waveBottom() const noexcept
+{
+    return (float) getHeight() - (float) numBiteRows * biteRowHeight;
+}
+
+std::optional<juce::Rectangle<float>> WaveformView::biteBar (int index) const
+{
+    const auto e = plain (chomp::param::biteId (index, BiteField::end));
+    if (numBiteRows == 0 || ! chomp::param::isBitePlaced (e))
+        return {};
+
+    const auto x0 = normToX (plain (chomp::param::biteId (index, BiteField::start)));
+    const auto left = juce::jmax (0.0f, x0);
+    const auto right = juce::jmin ((float) getWidth(), juce::jmax (x0 + 12.0f, normToX (e))); // wide enough for the letter
+    if (right <= left)
+        return {};
+    return juce::Rectangle<float> { left, waveBottom() + (float) biteRows[(size_t) index] * biteRowHeight + 1.0f,
+                                    right - left, biteRowHeight - 1.0f };
+}
+
+int WaveformView::biteBarAt (juce::Point<float> pos) const
+{
+    for (int i = chomp::param::numBites; --i >= 0;)
+        if (const auto bar = biteBar (i); bar && bar->contains (pos))
+            return i;
+    return -1;
 }
 
 std::optional<juce::Point<float>> WaveformView::curveHandle (Handle h) const
@@ -130,10 +246,10 @@ std::optional<juce::Point<float>> WaveformView::curveHandle (Handle h) const
 
     if (h == Handle::inCurve && normToX (r.start + r.fadeIn) - normToX (r.start) >= minWidth)
         return juce::Point { normToX (r.start + r.fadeIn * 0.5),
-                             levelToY (SamplerEngine::fadeInGain (0.5f, plain (fadeInCurve))) };
+                             levelToY (SamplerEngine::fadeInGain (0.5f, plain (BiteField::fadeInCurve))) };
     if (h == Handle::outCurve && normToX (r.end) - normToX (r.end - r.fadeOut) >= minWidth)
         return juce::Point { normToX (r.end - r.fadeOut * 0.5),
-                             levelToY (SamplerEngine::fadeOutGain (0.5f, plain (fadeOutCurve))) };
+                             levelToY (SamplerEngine::fadeOutGain (0.5f, plain (BiteField::fadeOutCurve))) };
     return {};
 }
 
@@ -150,7 +266,7 @@ std::optional<juce::Rectangle<float>> WaveformView::rangeBar() const
 
 WaveformView::Handle WaveformView::hitTestHandle (juce::Point<float> pos) const
 {
-    if (processor.getSample() == nullptr)
+    if (! hasBite() || pos.y >= waveBottom())
         return Handle::none;
 
     const auto r = region();
@@ -197,9 +313,16 @@ void WaveformView::paint (juce::Graphics& g)
         return;
     }
 
+    updateBiteRows();
+    area.setBottom (waveBottom());
     drawWaveform (g, area.withTrimmedTop (envelopeTop));
-    drawEnvelope (g, area);
-    drawHandles (g);
+    if (allBites)
+        drawBites (g);
+    if (hasBite())
+    {
+        drawEnvelope (g, area);
+        drawHandles (g);
+    }
 
     // Playhead of the newest voice
     if (const auto pos = processor.getPlayheadPosition(); pos >= 0.0)
@@ -226,6 +349,7 @@ void WaveformView::drawWaveform (juce::Graphics& g, juce::Rectangle<float> area)
     const auto halfH = area.getHeight() * 0.5f * 0.95f;
 
     // Heard: inside the region, and before even the longest decay has died away
+    const auto placed = hasBite();
     const auto r = region();
     const auto longestDecay = decayLength (1.0f);
     const auto heardUntil = longestDecay > 0.0 ? juce::jmin (r.end, r.start + longestDecay) : r.end;
@@ -268,7 +392,7 @@ void WaveformView::drawWaveform (juce::Graphics& g, juce::Rectangle<float> area)
         };
 
         // The fades shrink the coloured wave; what they take away stays visible in grey
-        const auto gain = n >= r.start && n <= heardUntil ? fadeGain (r, n) : 0.0f;
+        const auto gain = placed && n >= r.start && n <= heardUntil ? fadeGain (r, n) : 0.0f;
         if (gain < 1.0f)
             drawPeak (colours::waveOff, 1.0f);
         if (gain > 0.0f)
@@ -350,10 +474,35 @@ void WaveformView::drawEnvelope (juce::Graphics& g, juce::Rectangle<float> area)
         highlight (r.end - r.fadeOut, r.end);
 }
 
+void WaveformView::drawBites (juce::Graphics& g) const
+{
+    g.setFont (ChompLookAndFeel::font (10.0f, true));
+    for (int i = 0; i < chomp::param::numBites; ++i)
+    {
+        const auto bar = biteBar (i);
+        if (! bar)
+            continue;
+
+        const auto hot = i == hoveredBite;
+        if (i != bite)
+        {
+            // Where the other bites start and end. Lines only: grey already means "not heard".
+            g.setColour (colours::marker.withAlpha (hot ? 0.6f : 0.28f));
+            for (const auto f : { BiteField::start, BiteField::end })
+                g.fillRect (normToX (plain (chomp::param::biteId (i, f))) - 0.5f, envelopeTop, 1.0f, bar->getY() - envelopeTop);
+        }
+
+        g.setColour (i == bite ? colours::accent : hot ? colours::track.brighter (0.2f) : colours::track);
+        g.fillRect (*bar);
+        g.setColour (i == bite ? colours::onAccent : colours::text);
+        g.drawText (chomp::param::biteNames[(size_t) i], bar->withTrimmedLeft (3.0f), juce::Justification::centredLeft, false);
+    }
+}
+
 void WaveformView::drawHandles (juce::Graphics& g) const
 {
     const auto r = region();
-    const auto height = (float) getHeight();
+    const auto height = waveBottom();
 
     if (const auto bar = rangeBar())
     {
@@ -420,11 +569,14 @@ void WaveformView::mouseMove (const juce::MouseEvent& e)
 void WaveformView::updateHover (const juce::MouseEvent& e)
 {
     const auto h = handleFor (e);
-    if (h != hovered)
+    const auto bar = biteBarAt (e.position);
+    if (h != hovered || bar != hoveredBite)
     {
         hovered = h;
+        hoveredBite = bar;
         const auto isCurve = h == Handle::inCurve || h == Handle::outCurve;
-        setMouseCursor (h == Handle::none ? juce::MouseCursor::NormalCursor
+        setMouseCursor (bar >= 0 ? juce::MouseCursor::PointingHandCursor
+                        : h == Handle::none ? juce::MouseCursor::NormalCursor
                         : h == Handle::range ? juce::MouseCursor::DraggingHandCursor
                         : isCurve         ? juce::MouseCursor::UpDownResizeCursor
                                           : juce::MouseCursor::LeftRightResizeCursor);
@@ -435,17 +587,24 @@ void WaveformView::updateHover (const juce::MouseEvent& e)
 void WaveformView::mouseExit (const juce::MouseEvent&)
 {
     hovered = Handle::none;
+    hoveredBite = -1;
     repaint();
 }
 
 void WaveformView::mouseDown (const juce::MouseEvent& e)
 {
     updateHover (e); // Shift may have changed since the mouse last moved
+    if (hoveredBite >= 0)
+    {
+        if (onSelectBite != nullptr)
+            onSelectBite (hoveredBite);
+        return;
+    }
     dragging = handleFor (e);
     if (dragging == Handle::inCurve || dragging == Handle::outCurve)
         grabOffsetY = curveHandle (dragging)->y - e.position.y;
     if (dragging == Handle::range)
-        rangeGrab = { plain (chomp::param::start), plain (chomp::param::end), xToNorm (e.position.x) };
+        rangeGrab = { plain (BiteField::start), plain (BiteField::end), xToNorm (e.position.x) };
     beginGesture (dragging);
 }
 
@@ -462,7 +621,7 @@ void WaveformView::moveRange (double mouseNorm)
 
     // The audio thread may read between the two writes: move the leading edge first, so
     // it never sees the markers crossed.
-    if (newStart > plain (chomp::param::start))
+    if (newStart > plain (BiteField::start))
     {
         setPlain (e, newEnd);
         setPlain (s, newStart);
@@ -482,14 +641,16 @@ void WaveformView::mouseDrag (const juce::MouseEvent& e)
 
     using namespace chomp::param;
     const auto n = (float) juce::jlimit (0.0, 1.0, xToNorm (e.position.x));
-    const auto s = plain (start), en = plain (end);
+    const auto s = plain (BiteField::start), en = plain (BiteField::end);
     const auto lenMs = (float) (sample->getLengthSeconds() * 1000.0);
+    // The markers never meet, so dragging one cannot make the bite disappear
+    const auto shortest = juce::jmin (1.0f, (float) SamplerEngine::minRegionMs / lenMs);
     auto* p = parameterFor (dragging);
 
     switch (dragging)
     {
-        case Handle::start:   setPlain (p, juce::jmin (n, en)); break;
-        case Handle::end:     setPlain (p, juce::jmax (n, s)); break;
+        case Handle::start:   setPlain (p, juce::jlimit (0.0f, 1.0f, juce::jmin (n, en - shortest))); break;
+        case Handle::end:     setPlain (p, juce::jlimit (0.0f, 1.0f, juce::jmax (n, s + shortest))); break;
         case Handle::fadeIn:  setPlain (p, juce::jmax (0.0f, n - s) * lenMs); break;
         case Handle::fadeOut: setPlain (p, juce::jmax (0.0f, en - n) * lenMs); break;
         case Handle::inCurve:
@@ -497,7 +658,7 @@ void WaveformView::mouseDrag (const juce::MouseEvent& e)
         {
             // The handle shows the level half way through the fade, so solve
             // level = 0.5 ^ (2 ^ (3 * curve)) for the curve (see SamplerEngine::fadeInGain).
-            const auto height = (float) getHeight();
+            const auto height = waveBottom();
             const auto level = (height - (e.position.y + grabOffsetY)) / juce::jmax (1.0f, height - envelopeTop);
             const auto power = juce::jlimit (0.001f, 0.999f, dragging == Handle::inCurve ? level : 1.0f - level);
             setPlain (p, juce::jlimit (-1.0f, 1.0f, std::log2 (-std::log2 (power)) / 3.0f));
@@ -515,8 +676,11 @@ void WaveformView::mouseUp (const juce::MouseEvent&)
     dragging = Handle::none;
 }
 
-void WaveformView::mouseDoubleClick (const juce::MouseEvent&)
+void WaveformView::mouseDoubleClick (const juce::MouseEvent& e)
 {
+    if (biteBarAt (e.position) >= 0)
+        return;
+
     // On a curve handle: back to linear. The second mouseDown has opened the gesture.
     if (dragging == Handle::inCurve || dragging == Handle::outCurve)
     {

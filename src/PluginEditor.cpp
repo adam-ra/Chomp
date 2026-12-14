@@ -8,6 +8,7 @@ namespace
 constexpr int margin = 10;
 constexpr int gap = 6; // between panels
 constexpr int headerHeight = 40;
+constexpr int tabsHeight = 24;
 constexpr int readoutHeight = 28;
 constexpr int decayHeight = 44;
 constexpr int panelHeight = 124;
@@ -45,6 +46,16 @@ ChompEditor::ChompEditor (ChompProcessor& p)
     namespace id = chomp::param;
     setLookAndFeel (&lookAndFeel);
 
+    biteTabs.onClick = [this] (int bite)
+    {
+        processor.setSelectedBite (bite);
+        if (! id::isBitePlaced (processor.getState().getRawParameterValue (id::biteId (bite, id::BiteField::end))->load()))
+            waveform.placeBite (bite);
+        updateBites();
+    };
+    biteTabs.onClear = [this] (int bite) { clearBite (bite); };
+    waveform.onSelectBite = [this] (int bite) { processor.setSelectedBite (bite); };
+    addChildComponent (biteTabs);
     addAndMakeVisible (waveform);
     addAndMakeVisible (decayStrip);
 
@@ -53,13 +64,6 @@ ChompEditor::ChompEditor (ChompProcessor& p)
     loadButton.onClick = [this] { openFileChooser(); };
     addAndMakeVisible (loadButton);
     addAndMakeVisible (artistLink);
-
-    setUp (startField, id::start, "Start", valuetext::percent (1));
-    setUp (fadeInField, id::fadeIn, "Fade in", valuetext::milliseconds());
-    setUp (inCurveField, id::fadeInCurve, "Fade in curve", valuetext::signedNumber (2));
-    setUp (outCurveField, id::fadeOutCurve, "Fade out curve", valuetext::signedNumber (2));
-    setUp (fadeOutField, id::fadeOut, "Fade out", valuetext::milliseconds());
-    setUp (endField, id::end, "End", valuetext::percent (1));
 
     setUp (coarseKnob, id::coarse, "Coarse", valuetext::signedNumber (0, " st"));
     setUp (fineKnob, id::fine, "Fine", valuetext::signedNumber (0, " ct"));
@@ -72,13 +76,32 @@ ChompEditor::ChompEditor (ChompProcessor& p)
     setUp (gainKnob, id::gain, "Gain", valuetext::signedNumber (1, " dB"));
 
     // Both are latched at note-on, which is not obvious when nothing changes mid-note
-    startField.slider.setTooltip ("Applies from the next note");
     panKnob.slider.setTooltip ("Applies from the next note");
 
-    keyTrackButton.setClickingTogglesState (true);
-    addAndMakeVisible (keyTrackButton);
-    keyTrackAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
-        processor.getState(), id::keyTrack, keyTrackButton);
+    const std::array<std::pair<const char*, const char*>, 3> keysTexts {
+        std::pair { "Pitch", "Each key plays bite C at its own pitch" },
+        std::pair { "Fixed", "Every key plays bite C at the same pitch" },
+        std::pair { "Bites", "The white keys C to B play separate bites, in any octave" }
+    };
+    for (size_t i = 0; i < keysButtons.size(); ++i)
+    {
+        auto& button = keysButtons[i];
+        button.setButtonText (keysTexts[i].first);
+        button.setTooltip (keysTexts[i].second);
+        button.onClick = [this, i] { keysAttachment->setValueAsCompleteGesture ((float) i); };
+        addAndMakeVisible (button);
+    }
+    keysAttachment = std::make_unique<juce::ParameterAttachment> (
+        *processor.getState().getParameter (id::keys),
+        [this] (float value)
+        {
+            const auto mode = juce::roundToInt (value);
+            for (size_t i = 0; i < keysButtons.size(); ++i)
+                keysButtons[i].setToggleState ((int) i == mode, juce::dontSendNotification);
+            // The root note only matters when keys change the pitch: dimmed, but still editable
+            rootField.slider.setAlpha (mode == (int) id::KeysMode::pitch ? 1.0f : 0.45f);
+        });
+    keysAttachment->sendInitialUpdate();
 
     addAndMakeVisible (oneShotButton);
     addAndMakeVisible (gateButton);
@@ -97,9 +120,11 @@ ChompEditor::ChompEditor (ChompProcessor& p)
     gateButton.onClick = [this] { triggerAttachment->setValueAsCompleteGesture ((float) id::TriggerMode::gate); };
     triggerAttachment->sendInitialUpdate();
 
+    updateBites();
+
     setResizable (true, true);
-    setResizeLimits (700, 400, 2400, 1400);
-    setSize (760, 458);
+    setResizeLimits (790, 420, 2400, 1400);
+    setSize (820, 470);
 
     processor.takeOutputPeak(); // forget what happened while the editor was closed
     startTimerHz (30);
@@ -111,9 +136,11 @@ ChompEditor::~ChompEditor()
     setLookAndFeel (nullptr);
 }
 
-void ChompEditor::attach (juce::Slider& slider, std::unique_ptr<SliderAttachment>& attachment, const char* paramId,
+void ChompEditor::attach (juce::Slider& slider, std::unique_ptr<SliderAttachment>& attachment, const juce::String& paramId,
                           valuetext::Format format)
 {
+    // The old one has to go first: it would write the new value to its own parameter
+    attachment.reset();
     attachment = std::make_unique<SliderAttachment> (processor.getState(), paramId, slider);
     // After the attachment, which installs the host's texts
     slider.textFromValueFunction = std::move (format.toText);
@@ -135,11 +162,78 @@ void ChompEditor::setUp (Knob& k, const char* paramId, const juce::String& title
     attach (k.slider, k.attachment, paramId, std::move (format));
 }
 
-void ChompEditor::setUp (Field& f, const char* paramId, const juce::String& title, valuetext::Format format)
+void ChompEditor::setUp (Field& f, const juce::String& paramId, const juce::String& title, valuetext::Format format)
 {
     f.slider.setTitle (title);
     addAndMakeVisible (f.slider);
     attach (f.slider, f.attachment, paramId, std::move (format));
+}
+
+void ChompEditor::attachBite (int bite)
+{
+    using chomp::param::BiteField;
+    auto set = [&] (Field& f, BiteField field, const juce::String& title, valuetext::Format format)
+    {
+        setUp (f, chomp::param::biteId (bite, field), title, std::move (format));
+    };
+    set (startField, BiteField::start, "Start", valuetext::percent (1));
+    set (fadeInField, BiteField::fadeIn, "Fade in", valuetext::milliseconds());
+    set (inCurveField, BiteField::fadeInCurve, "Fade in curve", valuetext::signedNumber (2));
+    set (biteGainField, BiteField::gain, "Bite gain", valuetext::signedNumber (1, " dB"));
+    set (biteTuneField, BiteField::tune, "Bite tune", valuetext::signedNumber (2, " st"));
+    set (outCurveField, BiteField::fadeOutCurve, "Fade out curve", valuetext::signedNumber (2));
+    set (fadeOutField, BiteField::fadeOut, "Fade out", valuetext::milliseconds());
+    set (endField, BiteField::end, "End", valuetext::percent (1));
+
+    // The default of the other bites means "not placed", which is not what a reset is for
+    endField.slider.setDoubleClickReturnValue (true, 1.0);
+    // Latched at note-on, which is not obvious when nothing changes mid-note
+    startField.slider.setTooltip ("Applies from the next note");
+    attachedBite = bite;
+}
+
+void ChompEditor::updateBites()
+{
+    using namespace chomp::param;
+    auto value = [this] (const juce::String& id) { return processor.getState().getRawParameterValue (id)->load(); };
+
+    const auto inBites = juce::roundToInt (value (keys)) == (int) KeysMode::bites;
+    const auto bite = inBites ? processor.getSelectedBite() : 0; // the other modes play bite C
+    const auto modeChanged = inBites != bitesMode;
+
+    // Not in the middle of a drag: it belongs to the bite it started on
+    if ((bite != attachedBite || modeChanged) && ! isMouseButtonDown (true))
+    {
+        if (bite != attachedBite)
+            attachBite (bite);
+        waveform.setBite (bite, inBites);
+        bitesMode = inBites;
+        biteTabs.setVisible (inBites);
+        biteGainField.slider.setVisible (inBites);
+        biteTuneField.slider.setVisible (inBites);
+        if (modeChanged)
+            resized();
+    }
+
+    if (inBites)
+    {
+        juce::uint32 placed = 0;
+        for (int i = 0; i < numBites; ++i)
+            placed |= isBitePlaced (value (biteId (i, BiteField::end))) ? 1u << i : 0u;
+        biteTabs.update (bite, placed, processor.getSoundingBites());
+    }
+}
+
+void ChompEditor::clearBite (int bite)
+{
+    using namespace chomp::param;
+    for (int field = 0; field < numBiteFields; ++field)
+    {
+        auto* p = processor.getState().getParameter (biteId (bite, (BiteField) field));
+        p->beginChangeGesture();
+        p->setValueNotifyingHost (p->getDefaultValue());
+        p->endChangeGesture();
+    }
 }
 
 void ChompEditor::paint (juce::Graphics& g)
@@ -195,6 +289,11 @@ void ChompEditor::resized()
     auto area = getLocalBounds().withTrimmedLeft (margin).withTrimmedRight (margin).withTrimmedBottom (margin);
 
     header = area.removeFromTop (headerHeight);
+    if (bitesMode)
+    {
+        biteTabs.setBounds (area.removeFromTop (tabsHeight));
+        area.removeFromTop (2);
+    }
     loadButton.setBounds (header.withTrimmedLeft (titleWidth).withWidth (loadWidth).withSizeKeepingCentre (loadWidth, rowHeight));
 
     artistLink.changeWidthToFitText(); // only the name itself is clickable
@@ -215,10 +314,14 @@ void ChompEditor::resized()
     endField.slider.setBounds (row.removeFromRight (84));
     fadeOutField.slider.setBounds (row.removeFromRight (110));
     outCurveField.slider.setBounds (row.removeFromRight (90));
+    // What is left in the middle belongs to the bite as a whole
+    row = row.withSizeKeepingCentre (juce::jmin (row.getWidth(), 184), row.getHeight());
+    biteGainField.slider.setBounds (row.removeFromLeft (row.getWidth() / 2));
+    biteTuneField.slider.setBounds (row);
 
     // In proportion to what their controls need: these are the widths in the smallest window
-    const auto unit = (panels.getWidth() - 2 * gap) / (234.0 + 224.0 + 210.0);
-    pitchPanel = panels.removeFromLeft (juce::roundToInt (unit * 234.0));
+    const auto unit = (panels.getWidth() - 2 * gap) / (284.0 + 224.0 + 210.0);
+    pitchPanel = panels.removeFromLeft (juce::roundToInt (unit * 284.0));
     panels.removeFromLeft (gap);
     playbackPanel = panels.removeFromLeft (juce::roundToInt (unit * 224.0));
     panels.removeFromLeft (gap);
@@ -243,10 +346,11 @@ void ChompEditor::resized()
         return std::pair { rows.removeFromTop (rowHeight), rows.removeFromBottom (rowHeight) };
     };
 
-    auto pitch = content (pitchPanel, 290);
-    const auto [rootRow, keyTrackRow] = twoRows (pitch.removeFromRight (88));
+    auto pitch = content (pitchPanel, 340);
+    auto [keysRow, rootRow] = twoRows (pitch.removeFromRight (138));
+    for (auto& button : keysButtons)
+        button.setBounds (keysRow.removeFromLeft (138 / 3));
     rootField.slider.setBounds (rootRow);
-    keyTrackButton.setBounds (keyTrackRow);
     place (coarseKnob, pitch.removeFromLeft (knobWidth));
     place (fineKnob, pitch.withSizeKeepingCentre (knobWidth, pitch.getHeight()));
 
@@ -330,6 +434,7 @@ void ChompEditor::updateClipIndicator()
 void ChompEditor::timerCallback()
 {
     updateClipIndicator();
+    updateBites();
 
     const auto sample = processor.getSample();
     const auto name = sample != nullptr ? sample->name : juce::String ("No sample");

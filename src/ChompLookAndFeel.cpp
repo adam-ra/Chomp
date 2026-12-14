@@ -22,6 +22,10 @@ ChompLookAndFeel::ChompLookAndFeel()
     setColour (juce::Label::outlineWhenEditingColourId, colours::accent);
     setColour (juce::TextEditor::highlightColourId, colours::accent.withAlpha (0.4f));
     setColour (juce::TextEditor::highlightedTextColourId, colours::text);
+    setColour (juce::PopupMenu::backgroundColourId, colours::field);
+    setColour (juce::PopupMenu::textColourId, colours::text);
+    setColour (juce::PopupMenu::highlightedBackgroundColourId, colours::accent);
+    setColour (juce::PopupMenu::highlightedTextColourId, colours::onAccent);
     setColour (juce::CaretComponent::caretColourId, colours::text);
 }
 

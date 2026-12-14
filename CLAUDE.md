@@ -2,7 +2,7 @@
 
 A simple, single-sample sampler plugin (VST3/AU, macOS first) for carving one-shots out of longer
 recordings: hi-hats from loops, vocal chops from takes. Think Ableton's Simpler in classic one-shot
-mode, nothing more. The main host is FL Studio on macOS (Apple Silicon).
+mode, plus up to seven hand-placed regions ("bites") of the same sample, nothing more. The main host is FL Studio on macOS (Apple Silicon).
 
 Licence: AGPLv3 (required by open-source JUCE). Author: Adam Ra (manufacturer code `AdRa`).
 
@@ -53,7 +53,8 @@ cmake --build build/dev --target Chomp_validate        # installed pluginval, st
 | `src/SamplerEngine.*` | Voices, MIDI, fades, choke, rendering. Audio thread only |
 | `src/PluginProcessor.*` | APVTS, sample hand-over between threads, state save/restore |
 | `src/PluginEditor.*` | Layout (header, waveform, readouts, decay, panels), load button, drag and drop |
-| `src/WaveformView.*` | Waveform, draggable start/end/fade/curve handles, zoom |
+| `src/BiteTabs.*` | Tabs C to B above the waveform: select, place and clear bites |
+| `src/WaveformView.*` | Waveform, bars and lines of the other bites, draggable start/end/fade/curve handles, zoom |
 | `src/ValueField.*` | Draggable number with a caption (double-click resets, right-click to type) |
 | `src/ValueText.h` | How the editor formats values and parses typed ones |
 | `src/ChompLookAndFeel.*` | Flat knobs and buttons, the editor font |
@@ -65,7 +66,8 @@ cmake --build build/dev --target Chomp_validate        # installed pluginval, st
 
 1. **Never rename a parameter ID, change its range or reuse an ID.** Hosts store automation by ID and
    normalised value; FL projects break silently otherwise. New parameters get `version` + 1 in
-   `Parameters.h`. Same for `PLUGIN_CODE Chmp` and `PLUGIN_MANUFACTURER_CODE AdRa`: never change.
+   `Parameters.h`. (The IDs were remade once, in December 2026, when bites were added and no real projects
+   existed yet. That was the last time.) Same for `PLUGIN_CODE Chmp` and `PLUGIN_MANUFACTURER_CODE AdRa`: never change.
 2. **Real-time safety in `processBlock` and everything it calls:** no allocation, no locks that can
    block (only `SpinLock::ScopedTryLockType`), no file or console I/O, no `std::function` creation,
    no exceptions. Logging goes through a lock-free FIFO if ever needed.
@@ -80,6 +82,16 @@ cmake --build build/dev --target Chomp_validate        # installed pluginval, st
 
 ## Engine semantics (decided, keep consistent)
 
+- **Bites** are seven regions of the sample, named after the white keys C to B. Each has its own start, end,
+  fades, curves, gain and tune; everything else is global. They may overlap.
+- **Keys** has three modes. Pitch: bite C, key-tracked from the root note. Fixed: bite C at one pitch on
+  every key. Bites: each white key plays its own bite in any octave, at a pitch that does not depend on
+  the octave; black keys and bites that are not placed are silent and do not choke anything.
+- Bite gain and tune only apply in Bites mode, because the other modes do not show them.
+- A bite with its end at 0 is not placed (`chomp::param::isBitePlaced`). Clearing a bite resets its
+  parameters to their defaults; for bite C that is the whole sample, so it always exists.
+- The bite and the keys mode are latched at note-on. The gain and tune of that bite are live like its
+  end and fades; gain is smoothed per voice.
 - Start is **latched at note-on**: moving it never rewinds or jumps a sounding note, it only affects
   the next note. End, fades, curves, pitch and gain are read **every block**, so automating them
   affects sounding notes.
@@ -104,7 +116,7 @@ cmake --build build/dev --target Chomp_validate        # installed pluginval, st
 - Voices: 1 = mono choke; up to 8. 16 internal slots so choked voices can fade out under new ones.
 - Trigger: One-shot plays to the end marker and ignores note-off; Gate fades out over Release on
   note-off.
-- Pitch: `(keyTrack ? note - root : 0) + coarse + fine/100` semitones, with sample-rate conversion.
+- Pitch: `(note - root in Pitch mode, bite tune in Bites mode, 0 in Fixed) + coarse + fine/100` semitones, with sample-rate conversion.
 - Parameters are read once per block (JUCE does not deliver sample-accurate parameter changes).
   MIDI is sample accurate.
 
@@ -112,6 +124,10 @@ cmake --build build/dev --target Chomp_validate        # installed pluginval, st
 
 - Flat: no bevels, gradients, shadows or rounded panels. Everything is drawn in code, no image files.
 - Canary = the sample and its controls, green = decay only, grey = switched off or not heard.
+- Only one bite has handles and numbers at a time. In Bites mode the others are dim lines plus a row of
+  labelled bars under the waveform, stacked where bites overlap. Their areas are not shaded, because grey
+  means "not heard". In the other modes there is no trace of bites.
+- The selected bite is not a parameter, but is saved in the state. Playing a note never changes it.
 - Positions, fades and curves are edited on the waveform, with draggable numbers below it; knobs are
   for coarse, fine, release, velocity, pan and gain. Discrete values use boxes and buttons.
 - The clip indicator (red, in the level panel) shows how far the output went over 0 dBFS and stays on for
@@ -121,14 +137,15 @@ cmake --build build/dev --target Chomp_validate        # installed pluginval, st
 - The fade envelope line is dimmer than the start and end markers, and a fade lights up while its handles
   are in use. The canary wave shrinks along the fades; what they take away is grey.
 - Latched controls (start, pan) say so in a tooltip only.
-- Controls without effect in the current mode (release in one-shot, decay when off) are dimmed but
+- Controls without effect in the current mode (release in one-shot, root note outside Pitch mode, decay when off) are dimmed but
   stay editable.
 
 ## Known limitations / next steps
 
 - Resampler cut-off is fixed: pitching up more than a few semitones can alias. Fix by scaling the
   cut-off with the playback ratio (several tables by ratio band, or Kaiser kernel per band).
-- No loop, no reverse, no filter, no slicing. Keep scope tight; propose before adding.
+- No loop, no reverse, no filter. No automatic slicing or transient detection, and no decay, pan or
+  trigger per bite. Keep scope tight; propose before adding.
 - No CLAP build yet (add via `clap-juce-extensions` when needed).
 - No zoom-to-region shortcut, no snapping of markers to zero crossings (both nice next steps).
 - `setStateInformation` decodes FLAC on the calling thread; fine for FL, revisit if a host calls it

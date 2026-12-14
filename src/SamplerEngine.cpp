@@ -2,6 +2,7 @@
 
 #include <cmath>
 
+using chomp::param::KeysMode;
 using chomp::param::TriggerMode;
 
 void SamplerEngine::prepare (double hostSampleRate, int)
@@ -16,6 +17,7 @@ void SamplerEngine::reset()
     for (auto& v : voices)
         stopVoice (v);
     displayPosition.store (-1.0);
+    soundingBites.store (0);
 }
 
 // x in [0, 1] = progress through the fade. curve in [-1, 1]:
@@ -91,7 +93,10 @@ void SamplerEngine::process (juce::AudioBuffer<float>& output, const juce::MidiB
 
     for (auto& v : voices)
         if (v.active)
+        {
             updateIncrement (v, params);
+            v.biteGain.setTargetValue (biteGainFor (v, params));
+        }
 
     int cursor = 0;
     const int total = output.getNumSamples();
@@ -116,9 +121,16 @@ void SamplerEngine::process (juce::AudioBuffer<float>& output, const juce::MidiB
 
     // Publish the newest sounding voice's position for the playhead.
     const Voice* newest = nullptr;
+    juce::uint32 sounding = 0;
     for (const auto& v : voices)
-        if (v.active && ! v.choking && (newest == nullptr || v.age > newest->age))
+    {
+        if (! v.active || v.choking)
+            continue;
+        sounding |= 1u << v.bite;
+        if (newest == nullptr || v.age > newest->age)
             newest = &v;
+    }
+    soundingBites.store (sounding, std::memory_order_relaxed);
 
     displayPosition.store (newest != nullptr && newest->sample != nullptr
                                ? newest->position / juce::jmax (1, newest->sample->getLength() - 1)
@@ -150,6 +162,11 @@ void SamplerEngine::handleMidi (const juce::MidiMessage& m, const EngineParams& 
 void SamplerEngine::startNote (int note, float velocity, const EngineParams& params, const SampleData::Ptr& sample)
 {
     if (sample == nullptr || sample->getLength() < 2)
+        return;
+
+    // A key without a bite is silent, and leaves sounding notes alone
+    const auto bite = params.keys == KeysMode::bites ? chomp::param::biteForNote (note) : 0;
+    if (bite < 0 || (params.keys == KeysMode::bites && ! chomp::param::isBitePlaced (params.bites[(size_t) bite].endNorm)))
         return;
 
     // Make room: choke the oldest sounding voices beyond the polyphony limit.
@@ -190,6 +207,10 @@ void SamplerEngine::startNote (int note, float velocity, const EngineParams& par
     v.choking = false;
     v.releasing = false;
     v.note = note;
+    v.bite = bite;
+    v.keys = params.keys;
+    v.biteGain.reset (hostRate, 0.02);
+    v.biteGain.setCurrentAndTargetValue (biteGainFor (v, params));
     v.age = ++noteCounter;
     v.chokeGain = 1.0f;
     v.releaseGain = 1.0f;
@@ -209,7 +230,7 @@ void SamplerEngine::startNote (int note, float velocity, const EngineParams& par
     // Start is latched at note-on (hardware-sampler semantics). End, fades and
     // pitch are read continuously, so automating them affects sounding notes.
     const auto lastFrame = (double) (sample->getLength() - 1);
-    v.regionStart = juce::jlimit (0.0, lastFrame, (double) params.startNorm * lastFrame);
+    v.regionStart = juce::jlimit (0.0, lastFrame, (double) params.bites[(size_t) bite].startNorm * lastFrame);
     v.position = v.regionStart;
     updateIncrement (v, params);
 }
@@ -239,11 +260,20 @@ void SamplerEngine::chokeAll()
         }
 }
 
+float SamplerEngine::biteGainFor (const Voice& v, const EngineParams& params) noexcept
+{
+    return v.keys == KeysMode::bites ? juce::Decibels::decibelsToGain (params.bites[(size_t) v.bite].gainDb) : 1.0f;
+}
+
 void SamplerEngine::updateIncrement (Voice& v, const EngineParams& params) const noexcept
 {
     if (v.sample == nullptr)
         return;
-    const auto semis = (params.keyTrack ? (double) (v.note - params.rootNote) : 0.0)
+    // The mode is the one at note-on: switching it must not make a sounding note jump
+    const auto fromKey = v.keys == KeysMode::pitch ? (double) (v.note - params.rootNote)
+                       : v.keys == KeysMode::bites ? (double) params.bites[(size_t) v.bite].tune
+                                                   : 0.0;
+    const auto semis = fromKey
                      + params.coarse + params.fineCents / 100.0;
     v.increment = std::exp2 (semis / 12.0) * v.sample->sampleRate / hostRate;
 }
@@ -259,16 +289,17 @@ void SamplerEngine::renderVoice (Voice& v, juce::AudioBuffer<float>& out, int st
                                  const EngineParams& params)
 {
     const auto& s = *v.sample;
+    const auto& bite = params.bites[(size_t) v.bite];
     const int len = s.getLength();
     const double frameMs = s.sampleRate * 0.001;
     const double lastFrame = (double) (len - 1);
 
     // End is live: if it is moved before the latched start, keep a minimal region.
     const double minEnd = v.regionStart + minRegionMs * frameMs;
-    const double endPos = juce::jlimit (minEnd, juce::jmax (lastFrame, minEnd), (double) params.endNorm * lastFrame);
+    const double endPos = juce::jlimit (minEnd, juce::jmax (lastFrame, minEnd), (double) bite.endNorm * lastFrame);
     const double regionLen = endPos - v.regionStart;
 
-    const auto [fadeIn, fadeOut] = fitFades (params.fadeInMs * frameMs, params.fadeOutMs * frameMs,
+    const auto [fadeIn, fadeOut] = fitFades (bite.fadeInMs * frameMs, bite.fadeOutMs * frameMs,
                                              regionLen, minEdgeFadeMs * frameMs);
 
     // The decay is a running position, not a function of elapsed time: changing its
@@ -322,14 +353,14 @@ void SamplerEngine::renderVoice (Voice& v, juce::AudioBuffer<float>& out, int st
             const double fromStart = v.position - v.regionStart;
             const double toEnd = endPos - v.position;
             if (fromStart < fadeIn)
-                fade *= fadeInGain ((float) (fromStart / fadeIn), params.fadeInCurve);
+                fade *= fadeInGain ((float) (fromStart / fadeIn), bite.fadeInCurve);
             v.inFadeOut = toEnd < fadeOut;
             if (v.inFadeOut)
-                fade *= fadeOutGain ((float) (1.0 - toEnd / fadeOut), params.fadeOutCurve);
+                fade *= fadeOutGain ((float) (1.0 - toEnd / fadeOut), bite.fadeOutCurve);
             v.lastFade = fade;
         }
 
-        float amp = v.velocityGain * fade;
+        float amp = v.velocityGain * v.biteGain.getNextValue() * fade;
 
         if (v.decayProgress > 0.0f || decayStep > 0.0f)
         {

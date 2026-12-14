@@ -2,7 +2,11 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
+#include <array>
+#include <functional>
 #include <optional>
+
+#include "Parameters.h"
 
 class ChompProcessor;
 
@@ -11,6 +15,8 @@ class ChompProcessor;
 // The bar between the marker flags moves start and end together, and so does Shift-dragging
 // either marker (for regions too narrow on screen to hold the bar).
 // Only what can be heard is in colour: the fades shrink the coloured wave, the rest is grey.
+// Shows the handles of one bite. When the keys play bites, the others are dim lines, and a
+// row of labelled bars at the bottom (stacked where bites overlap) selects between them.
 // Dragging a handle writes the matching parameter with proper begin/end
 // gestures, so the host records it as automation. The decay is drawn here but edited
 // in DecayStrip. Zoom: scroll wheel or pinch,
@@ -20,6 +26,14 @@ class WaveformView final : public juce::Component,
 {
 public:
     explicit WaveformView (ChompProcessor& p);
+
+    // The bite to edit, and whether to show the others
+    void setBite (int newBite, bool showAllBites);
+    std::function<void (int bite)> onSelectBite;
+
+    // Gives a bite a region: after the last one, or in the middle of the view if that is
+    // out of sight or there is no room.
+    void placeBite (int newBite);
 
     void paint (juce::Graphics& g) override;
     void mouseMove (const juce::MouseEvent& e) override;
@@ -43,7 +57,9 @@ private:
     void endGesture (Handle h);
     void moveRange (double mouseNorm);
     void setPlain (juce::RangedAudioParameter* p, float value);
-    float plain (const char* id) const;
+    float plain (const juce::String& id) const;
+    float plain (chomp::param::BiteField field) const { return plain (chomp::param::biteId (bite, field)); }
+    bool hasBite() const; // there is a sample, and the edited bite has a region to show
 
     double xToNorm (float x) const noexcept;
     float normToX (double n) const noexcept;
@@ -51,6 +67,7 @@ private:
 
     void drawWaveform (juce::Graphics& g, juce::Rectangle<float> area) const;
     void drawHandles (juce::Graphics& g) const;
+    void drawBites (juce::Graphics& g) const;
     void drawEnvelope (juce::Graphics& g, juce::Rectangle<float> area) const;
 
     // Playback region and fade lengths, all normalised to the sample, fitted as the engine does.
@@ -63,6 +80,13 @@ private:
     // Normalised to the sample, for the root note; 0 = decay is off.
     double decayLength (float amount) const;
 
+    // The bars of all bites, below the waveform. Rows are fixed during a drag, so that the
+    // waveform does not change height under the mouse.
+    void updateBiteRows();
+    float waveBottom() const noexcept;
+    std::optional<juce::Rectangle<float>> biteBar (int index) const;
+    int biteBarAt (juce::Point<float> pos) const; // -1 = none
+
     float levelToY (float level) const noexcept;
     // Where the curve handle sits, or nothing if the fade is too short on screen to hold one.
     std::optional<juce::Point<float>> curveHandle (Handle h) const;
@@ -71,6 +95,12 @@ private:
     std::optional<juce::Rectangle<float>> rangeBar() const;
 
     ChompProcessor& processor;
+    int bite = 0;
+    bool allBites = false;
+    std::array<int, chomp::param::numBites> biteRows {};
+    int numBiteRows = 0;
+    int hoveredBite = -1;
+
     double viewStart = 0.0, viewEnd = 1.0; // visible range, normalised to the sample
     Handle dragging = Handle::none, hovered = Handle::none;
 
@@ -82,4 +112,5 @@ private:
 
     static constexpr float envelopeTop = 14.0f; // full level; the marker flags sit above it
     static constexpr float flagSize = 9.0f;
+    static constexpr float biteRowHeight = 13.0f;
 };

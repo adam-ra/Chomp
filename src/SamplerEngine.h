@@ -8,12 +8,23 @@
 #include "Resampler.h"
 #include "SampleData.h"
 
+// One region of the sample. Gain and tune only apply when the keys play bites.
+struct BiteParams
+{
+    float startNorm = 0.0f, endNorm = 0.0f; // end 0 = not placed
+    float fadeInMs = 0.0f, fadeOutMs = 0.0f;
+    float fadeInCurve = 0.0f, fadeOutCurve = 0.0f;
+    float gainDb = 0.0f;
+    float tune = 0.0f; // semitones
+};
+
 // Plain snapshot of the parameter values, read once per block by the processor.
 struct EngineParams
 {
-    float startNorm = 0.0f, endNorm = 1.0f;
-    float fadeInMs = 0.0f, fadeOutMs = 0.0f;
-    float fadeInCurve = 0.0f, fadeOutCurve = 0.0f;
+    EngineParams() { bites[0].endNorm = 1.0f; } // bite C is the whole sample by default
+
+    std::array<BiteParams, chomp::param::numBites> bites;
+    chomp::param::KeysMode keys = chomp::param::KeysMode::pitch;
     int coarse = 0;
     float fineCents = 0.0f;
     float gainDb = 0.0f;
@@ -22,7 +33,6 @@ struct EngineParams
     int maxVoices = 1;
     chomp::param::TriggerMode trigger = chomp::param::TriggerMode::oneShot;
     float releaseMs = 20.0f;
-    bool keyTrack = true;
     int rootNote = 60;
     bool decayOn = false;
     float decayMs = 300.0f; // already resolved with chomp::param::decayTimeMs
@@ -51,6 +61,9 @@ public:
     // Normalised position (0..1) of the most recent sounding voice, or -1. For the GUI.
     double getDisplayPosition() const noexcept { return displayPosition.load (std::memory_order_relaxed); }
 
+    // Bites with a sounding voice, one bit each (bit 0 = C). For the GUI.
+    juce::uint32 getSoundingBites() const noexcept { return soundingBites.load (std::memory_order_relaxed); }
+
     // Highest output level (linear, after gain) since the previous call. For the GUI.
     float takePeak() noexcept { return peak.exchange (0.0f, std::memory_order_relaxed); }
 
@@ -74,6 +87,9 @@ private:
         bool choking = false;
         bool releasing = false;
         int note = -1;
+        int bite = 0;              // latched at note-on, as is the keys mode
+        chomp::param::KeysMode keys = chomp::param::KeysMode::pitch;
+        juce::SmoothedValue<float> biteGain { 1.0f };
         float velocityGain = 1.0f;
         PanGains pan { 1.0f, 1.0f }; // latched at note-on
         double position = 0.0;     // in source frames
@@ -96,6 +112,7 @@ private:
     void render (juce::AudioBuffer<float>& out, int startSample, int numSamples, const EngineParams& params);
     void renderVoice (Voice& v, juce::AudioBuffer<float>& out, int startSample, int numSamples, const EngineParams& params);
     void updatePeak (const juce::AudioBuffer<float>& output) noexcept;
+    static float biteGainFor (const Voice& v, const EngineParams& params) noexcept;
     void updateIncrement (Voice& v, const EngineParams& params) const noexcept;
     static void stopVoice (Voice& v) noexcept;
 
@@ -105,5 +122,6 @@ private:
     double hostRate = 44100.0;
     juce::uint64 noteCounter = 0;
     std::atomic<double> displayPosition { -1.0 };
+    std::atomic<juce::uint32> soundingBites { 0 };
     std::atomic<float> peak { 0.0f };
 };

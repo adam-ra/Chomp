@@ -4,6 +4,7 @@
 namespace
 {
 const juce::Identifier sampleNode { "Sample" };
+const juce::Identifier propSelectedBite { "selectedBite" };
 const juce::Identifier propName { "name" };
 const juce::Identifier propPath { "path" };
 const juce::Identifier propFlac { "flac" };
@@ -14,12 +15,6 @@ ChompProcessor::ChompProcessor()
       apvts (*this, nullptr, "ChompState", chomp::param::createLayout())
 {
     using namespace chomp::param;
-    raw.start        = apvts.getRawParameterValue (start);
-    raw.end          = apvts.getRawParameterValue (end);
-    raw.fadeIn       = apvts.getRawParameterValue (fadeIn);
-    raw.fadeInCurve  = apvts.getRawParameterValue (fadeInCurve);
-    raw.fadeOut      = apvts.getRawParameterValue (fadeOut);
-    raw.fadeOutCurve = apvts.getRawParameterValue (fadeOutCurve);
     raw.coarse       = apvts.getRawParameterValue (coarse);
     raw.fine         = apvts.getRawParameterValue (fine);
     raw.gain         = apvts.getRawParameterValue (gain);
@@ -27,13 +22,17 @@ ChompProcessor::ChompProcessor()
     raw.voices       = apvts.getRawParameterValue (voices);
     raw.trigger      = apvts.getRawParameterValue (trigger);
     raw.release      = apvts.getRawParameterValue (release);
-    raw.keyTrack     = apvts.getRawParameterValue (keyTrack);
+    raw.keys         = apvts.getRawParameterValue (keys);
     raw.rootNote     = apvts.getRawParameterValue (rootNote);
     raw.decayOn       = apvts.getRawParameterValue (decayOn);
     raw.decayShortest = apvts.getRawParameterValue (decayShortest);
     raw.decayLongest  = apvts.getRawParameterValue (decayLongest);
     raw.decayAmount   = apvts.getRawParameterValue (decayAmount);
     raw.pan           = apvts.getRawParameterValue (pan);
+
+    for (int bite = 0; bite < numBites; ++bite)
+        for (int field = 0; field < numBiteFields; ++field)
+            raw.bites[(size_t) bite][(size_t) field] = apvts.getRawParameterValue (biteId (bite, (BiteField) field));
 
     formatManager.registerBasicFormats();
     startTimer (1000); // frees samples no longer used by any voice
@@ -58,12 +57,6 @@ void ChompProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 EngineParams ChompProcessor::readParams() const noexcept
 {
     EngineParams p;
-    p.startNorm    = raw.start->load();
-    p.endNorm      = raw.end->load();
-    p.fadeInMs     = raw.fadeIn->load();
-    p.fadeInCurve  = raw.fadeInCurve->load();
-    p.fadeOutMs    = raw.fadeOut->load();
-    p.fadeOutCurve = raw.fadeOutCurve->load();
     p.coarse       = juce::roundToInt (raw.coarse->load());
     p.fineCents    = raw.fine->load();
     p.gainDb       = raw.gain->load();
@@ -72,11 +65,26 @@ EngineParams ChompProcessor::readParams() const noexcept
     p.maxVoices    = juce::roundToInt (raw.voices->load());
     p.trigger      = raw.trigger->load() >= 0.5f ? chomp::param::TriggerMode::gate : chomp::param::TriggerMode::oneShot;
     p.releaseMs    = raw.release->load();
-    p.keyTrack     = raw.keyTrack->load() >= 0.5f;
+    p.keys         = (chomp::param::KeysMode) juce::roundToInt (raw.keys->load());
     p.rootNote     = juce::roundToInt (raw.rootNote->load());
     p.decayOn      = raw.decayOn->load() >= 0.5f;
     p.decayMs      = chomp::param::decayTimeMs (raw.decayShortest->load(), raw.decayLongest->load(),
                                                 raw.decayAmount->load());
+
+    using chomp::param::BiteField;
+    for (size_t i = 0; i < p.bites.size(); ++i)
+    {
+        auto value = [&] (BiteField f) { return raw.bites[i][(size_t) f]->load(); };
+        auto& b = p.bites[i];
+        b.startNorm    = value (BiteField::start);
+        b.endNorm      = value (BiteField::end);
+        b.fadeInMs     = value (BiteField::fadeIn);
+        b.fadeInCurve  = value (BiteField::fadeInCurve);
+        b.fadeOutMs    = value (BiteField::fadeOut);
+        b.fadeOutCurve = value (BiteField::fadeOutCurve);
+        b.gainDb       = value (BiteField::gain);
+        b.tune         = value (BiteField::tune);
+    }
     return p;
 }
 
@@ -122,6 +130,16 @@ SampleData::Ptr ChompProcessor::getSample() const
 {
     const juce::SpinLock::ScopedLockType lock (sampleLock);
     return currentSample;
+}
+
+int ChompProcessor::getSelectedBite() const
+{
+    return juce::jlimit (0, chomp::param::numBites - 1, (int) apvts.state.getProperty (propSelectedBite, 0));
+}
+
+void ChompProcessor::setSelectedBite (int bite)
+{
+    apvts.state.setProperty (propSelectedBite, bite, nullptr);
 }
 
 void ChompProcessor::timerCallback()
