@@ -123,7 +123,8 @@ cmake --build build/dev --target Chomp_validate        # installed pluginval, st
 ## Editor look (decided, keep consistent)
 
 - Flat: no bevels, gradients, shadows or rounded panels. Everything is drawn in code, no image files.
-- Canary = the sample and its controls, green = decay only, grey = switched off or not heard.
+- Forest green = the sample and its controls, sand = decay only, grey = switched off or not heard.
+  The greys lean slightly green.
 - Only one bite has handles and numbers at a time. In Bites mode the others are dim lines plus a row of
   labelled bars under the waveform, stacked where bites overlap; the selected bar is drawn on top and wins
   clicks. Their areas are not shaded, because grey means "not heard". In the other modes the only trace is
@@ -139,7 +140,7 @@ cmake --build build/dev --target Chomp_validate        # installed pluginval, st
   anything. Double-clicking a bar zooms to the bite with a 15 % margin each side. There is no grip between
   the marker flags.
 - The fade envelope line is dimmer than the start and end markers, and a fade lights up while its handles
-  are in use. The canary wave shrinks along the fades; what they take away is grey.
+  are in use. The green wave shrinks along the fades; what they take away is grey.
 - Latched controls (start, pan) say so in a tooltip only.
 - Controls without effect in the current mode (release in one-shot, root note outside Pitch mode, decay when off) are dimmed but
   stay editable.

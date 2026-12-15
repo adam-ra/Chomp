@@ -446,7 +446,7 @@ void WaveformView::drawEnvelope (juce::Graphics& g, juce::Rectangle<float> area)
         g.setColour (colours::decay.withAlpha (0.2f));
         g.fillPath (reach);
 
-        // The dark outline keeps the green readable on top of the waveform
+        // The dark outline keeps the decay readable on top of the waveform
         const auto line = envelope (decayNow);
         g.setColour (colours::field);
         g.strokePath (line, juce::PathStrokeType (5.0f));
