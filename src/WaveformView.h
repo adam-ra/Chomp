@@ -12,11 +12,12 @@ class ChompProcessor;
 
 // Waveform with draggable start/end markers, fade handles (the squares) and fade curve
 // handles (the circles half way through each fade; double-click makes the fade linear).
-// The bar between the marker flags moves start and end together, and so does Shift-dragging
-// either marker (for regions too narrow on screen to hold the bar).
 // Only what can be heard is in colour: the fades shrink the coloured wave, the rest is grey.
-// Shows the handles of one bite. When the keys play bites, the others are dim lines, and a
-// row of labelled bars at the bottom (stacked where bites overlap) selects between them.
+// Shows the handles of one bite. Below the waveform, a bar per bite moves its start and end
+// together (so does Shift-dragging either marker), and double-clicking it zooms to the bite.
+// When the keys play bites, the bars are labelled and stacked where bites overlap, clicking
+// one selects its bite, and the other bites show as dim lines. Otherwise there is only the
+// bar of bite C, without a label.
 // Dragging a handle writes the matching parameter with proper begin/end
 // gestures, so the host records it as automation. The decay is drawn here but edited
 // in DecayStrip. Zoom: scroll wheel or pinch,
@@ -64,6 +65,8 @@ private:
     double xToNorm (float x) const noexcept;
     float normToX (double n) const noexcept;
     void zoomAround (double anchorNorm, double factor);
+    void zoomToBite (int index);
+    double minViewSpan() const;
 
     void drawWaveform (juce::Graphics& g, juce::Rectangle<float> area) const;
     void drawHandles (juce::Graphics& g) const;
@@ -85,14 +88,12 @@ private:
     void updateBiteRows();
     float waveBottom() const noexcept;
     std::optional<juce::Rectangle<float>> biteBar (int index) const;
-    int biteBarAt (juce::Point<float> pos) const; // -1 = none
+    int biteBarAt (juce::Point<float> pos) const; // -1 = none; the selected bite comes first
 
     float levelToY (float level) const noexcept;
     // Where the curve handle sits, or nothing if the fade is too short on screen to hold one.
     std::optional<juce::Point<float>> curveHandle (Handle h) const;
 
-    // The visible part of the range bar, or nothing if there is no room between the flags.
-    std::optional<juce::Rectangle<float>> rangeBar() const;
 
     ChompProcessor& processor;
     int bite = 0;
@@ -100,6 +101,7 @@ private:
     std::array<int, chomp::param::numBites> biteRows {};
     int numBiteRows = 0;
     int hoveredBite = -1;
+    bool gestureOpen = false; // a range drag only starts once the mouse has really moved
 
     double viewStart = 0.0, viewEnd = 1.0; // visible range, normalised to the sample
     Handle dragging = Handle::none, hovered = Handle::none;

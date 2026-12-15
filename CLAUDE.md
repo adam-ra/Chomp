@@ -54,7 +54,7 @@ cmake --build build/dev --target Chomp_validate        # installed pluginval, st
 | `src/PluginProcessor.*` | APVTS, sample hand-over between threads, state save/restore |
 | `src/PluginEditor.*` | Layout (header, waveform, readouts, decay, panels), load button, drag and drop |
 | `src/BiteTabs.*` | Tabs C to B above the waveform: select, place and clear bites |
-| `src/WaveformView.*` | Waveform, bars and lines of the other bites, draggable start/end/fade/curve handles, zoom |
+| `src/WaveformView.*` | Waveform, bite bars (select, move, zoom to), draggable start/end/fade/curve handles, zoom |
 | `src/ValueField.*` | Draggable number with a caption (double-click resets, right-click to type) |
 | `src/ValueText.h` | How the editor formats values and parses typed ones |
 | `src/ChompLookAndFeel.*` | Flat knobs and buttons, the editor font |
@@ -125,15 +125,19 @@ cmake --build build/dev --target Chomp_validate        # installed pluginval, st
 - Flat: no bevels, gradients, shadows or rounded panels. Everything is drawn in code, no image files.
 - Canary = the sample and its controls, green = decay only, grey = switched off or not heard.
 - Only one bite has handles and numbers at a time. In Bites mode the others are dim lines plus a row of
-  labelled bars under the waveform, stacked where bites overlap. Their areas are not shaded, because grey
-  means "not heard". In the other modes there is no trace of bites.
+  labelled bars under the waveform, stacked where bites overlap; the selected bar is drawn on top and wins
+  clicks. Their areas are not shaded, because grey means "not heard". In the other modes the only trace is
+  the unlabelled bar of bite C.
 - The selected bite is not a parameter, but is saved in the state. Playing a note never changes it.
 - Positions, fades and curves are edited on the waveform, with draggable numbers below it; knobs are
   for coarse, fine, release, velocity, pan and gain. Discrete values use boxes and buttons.
 - The clip indicator (red, in the level panel) shows how far the output went over 0 dBFS and stays on for
   3 s after the last overshoot. It only warns: the output is never limited.
-- The bar between the marker flags moves start and end together, as does Shift-dragging either
-  marker. The length stays constant and the range stops at the sample edges.
+- A bite's bar under the waveform is its range grip: dragging it moves start and end together, as does
+  Shift-dragging either marker. The length stays constant and the range stops at the sample edges. Clicking
+  an unselected bar selects it; dragging it selects and moves it, after a few pixels so a click never moves
+  anything. Double-clicking a bar zooms to the bite with a 15 % margin each side. There is no grip between
+  the marker flags.
 - The fade envelope line is dimmer than the start and end markers, and a fade lights up while its handles
   are in use. The canary wave shrinks along the fades; what they take away is grey.
 - Latched controls (start, pan) say so in a tooltip only.
@@ -147,7 +151,7 @@ cmake --build build/dev --target Chomp_validate        # installed pluginval, st
 - No loop, no reverse, no filter. No automatic slicing or transient detection, and no decay, pan or
   trigger per bite. Keep scope tight; propose before adding.
 - No CLAP build yet (add via `clap-juce-extensions` when needed).
-- No zoom-to-region shortcut, no snapping of markers to zero crossings (both nice next steps).
+- No snapping of markers to zero crossings (a nice next step).
 - `setStateInformation` decodes FLAC on the calling thread; fine for FL, revisit if a host calls it
   from the audio thread.
 

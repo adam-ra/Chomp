@@ -42,7 +42,9 @@ void WaveformView::setBite (int newBite, bool showAllBites)
     if (newBite == bite && showAllBites == allBites)
         return;
 
-    endGesture (dragging); // while `bite` still tells which parameters it belongs to
+    if (gestureOpen)
+        endGesture (dragging); // while `bite` still tells which parameters it belongs to
+    gestureOpen = false;
     dragging = hovered = Handle::none;
     bite = newBite;
     allBites = showAllBites;
@@ -182,8 +184,16 @@ void WaveformView::updateBiteRows()
         return;
 
     numBiteRows = 0;
-    if (! allBites || processor.getSample() == nullptr)
+    if (processor.getSample() == nullptr)
         return;
+
+    // Only the range grip of bite C, which is what the other modes play
+    if (! allBites)
+    {
+        biteRows[0] = 0;
+        numBiteRows = 1;
+        return;
+    }
 
     auto startOf = [this] (int i) { return plain (chomp::param::biteId (i, BiteField::start)); };
     auto endOf = [this] (int i) { return plain (chomp::param::biteId (i, BiteField::end)); };
@@ -218,7 +228,7 @@ float WaveformView::waveBottom() const noexcept
 std::optional<juce::Rectangle<float>> WaveformView::biteBar (int index) const
 {
     const auto e = plain (chomp::param::biteId (index, BiteField::end));
-    if (numBiteRows == 0 || ! chomp::param::isBitePlaced (e))
+    if (numBiteRows == 0 || ! chomp::param::isBitePlaced (e) || (! allBites && index != 0))
         return {};
 
     const auto x0 = normToX (plain (chomp::param::biteId (index, BiteField::start)));
@@ -232,6 +242,9 @@ std::optional<juce::Rectangle<float>> WaveformView::biteBar (int index) const
 
 int WaveformView::biteBarAt (juce::Point<float> pos) const
 {
+    // The selected bite is drawn on top, so it wins where bars share a row
+    if (const auto bar = biteBar (bite); bar && bar->contains (pos))
+        return bite;
     for (int i = chomp::param::numBites; --i >= 0;)
         if (const auto bar = biteBar (i); bar && bar->contains (pos))
             return i;
@@ -253,17 +266,6 @@ std::optional<juce::Point<float>> WaveformView::curveHandle (Handle h) const
     return {};
 }
 
-std::optional<juce::Rectangle<float>> WaveformView::rangeBar() const
-{
-    constexpr float gap = 3.0f, minWidth = 12.0f;
-    const auto r = region();
-    const auto left = juce::jmax (0.0f, normToX (r.start) + flagSize + gap);
-    const auto right = juce::jmin ((float) getWidth(), normToX (r.end) - flagSize - gap);
-    if (right - left < minWidth)
-        return {};
-    return juce::Rectangle<float> { left, 1.0f, right - left, 6.0f }; // clear of the fade squares
-}
-
 WaveformView::Handle WaveformView::hitTestHandle (juce::Point<float> pos) const
 {
     if (! hasBite() || pos.y >= waveBottom())
@@ -274,14 +276,12 @@ WaveformView::Handle WaveformView::hitTestHandle (juce::Point<float> pos) const
     constexpr float tolerance = 6.0f;
     auto near = [&] (float x) { return std::abs (x - pos.x) <= tolerance; };
 
-    // Flags and the range bar above, fade squares right below them, marker lines the rest of
+    // Flags above, fade squares right below them, marker lines the rest of
     // the way down: all stay reachable when a fade is zero and its square sits on the marker.
     if (pos.y < flagSize)
     {
         if (pos.x >= xs - tolerance && pos.x <= xs + flagSize) return Handle::start;
         if (pos.x >= xe - flagSize && pos.x <= xe + tolerance) return Handle::end;
-        if (const auto bar = rangeBar(); bar && pos.x >= bar->getX() && pos.x <= bar->getRight())
-            return Handle::range;
     }
     for (auto h : { Handle::inCurve, Handle::outCurve })
         if (const auto centre = curveHandle (h); centre && centre->getDistanceFrom (pos) <= 8.0f)
@@ -316,8 +316,7 @@ void WaveformView::paint (juce::Graphics& g)
     updateBiteRows();
     area.setBottom (waveBottom());
     drawWaveform (g, area.withTrimmedTop (envelopeTop));
-    if (allBites)
-        drawBites (g);
+    drawBites (g);
     if (hasBite())
     {
         drawEnvelope (g, area);
@@ -477,13 +476,19 @@ void WaveformView::drawEnvelope (juce::Graphics& g, juce::Rectangle<float> area)
 void WaveformView::drawBites (juce::Graphics& g) const
 {
     g.setFont (ChompLookAndFeel::font (10.0f, true));
-    for (int i = 0; i < chomp::param::numBites; ++i)
+
+    // The selected bite last, so that it is on top where bars share a row
+    std::array<int, chomp::param::numBites> order;
+    std::iota (order.begin(), order.end(), 0);
+    std::rotate (order.begin(), order.begin() + bite + 1, order.end());
+
+    for (const auto i : order)
     {
         const auto bar = biteBar (i);
         if (! bar)
             continue;
 
-        const auto hot = i == hoveredBite;
+        const auto hot = i == bite ? isHot (Handle::range) : i == hoveredBite;
         if (i != bite)
         {
             // Where the other bites start and end. Lines only: grey already means "not heard".
@@ -492,8 +497,11 @@ void WaveformView::drawBites (juce::Graphics& g) const
                 g.fillRect (normToX (plain (chomp::param::biteId (i, f))) - 0.5f, envelopeTop, 1.0f, bar->getY() - envelopeTop);
         }
 
-        g.setColour (i == bite ? colours::accent : hot ? colours::track.brighter (0.2f) : colours::track);
+        g.setColour (i != bite ? (hot ? colours::track.brighter (0.2f) : colours::track)
+                               : hot ? colours::accent : colours::accent.withAlpha (0.75f));
         g.fillRect (*bar);
+        if (! allBites)
+            continue;
         g.setColour (i == bite ? colours::onAccent : colours::text);
         g.drawText (chomp::param::biteNames[(size_t) i], bar->withTrimmedLeft (3.0f), juce::Justification::centredLeft, false);
     }
@@ -503,12 +511,6 @@ void WaveformView::drawHandles (juce::Graphics& g) const
 {
     const auto r = region();
     const auto height = waveBottom();
-
-    if (const auto bar = rangeBar())
-    {
-        g.setColour (colours::accent.withAlpha (isHot (Handle::range) ? 1.0f : 0.45f));
-        g.fillRect (*bar);
-    }
 
     // Markers, with flags pointing into the region. Both light up when they move together.
     g.setColour (colours::marker);
@@ -556,8 +558,13 @@ WaveformView::Handle WaveformView::handleFor (const juce::MouseEvent& e) const
 
 juce::String WaveformView::getTooltip()
 {
-    if (dragging == Handle::none && (hovered == Handle::start || hovered == Handle::end))
+    if (dragging != Handle::none)
+        return {};
+    if (hovered == Handle::start || hovered == Handle::end)
         return "Shift-drag to move start and end together";
+    if (hoveredBite >= 0)
+        return allBites ? "Click to select, drag to move, double-click to zoom in"
+                        : "Drag to move, double-click to zoom in";
     return {};
 }
 
@@ -568,14 +575,14 @@ void WaveformView::mouseMove (const juce::MouseEvent& e)
 
 void WaveformView::updateHover (const juce::MouseEvent& e)
 {
-    const auto h = handleFor (e);
     const auto bar = biteBarAt (e.position);
+    const auto h = bar >= 0 && bar == bite ? Handle::range : handleFor (e);
     if (h != hovered || bar != hoveredBite)
     {
         hovered = h;
         hoveredBite = bar;
         const auto isCurve = h == Handle::inCurve || h == Handle::outCurve;
-        setMouseCursor (bar >= 0 ? juce::MouseCursor::PointingHandCursor
+        setMouseCursor (bar >= 0 ? juce::MouseCursor::DraggingHandCursor
                         : h == Handle::none ? juce::MouseCursor::NormalCursor
                         : h == Handle::range ? juce::MouseCursor::DraggingHandCursor
                         : isCurve         ? juce::MouseCursor::UpDownResizeCursor
@@ -596,16 +603,31 @@ void WaveformView::mouseDown (const juce::MouseEvent& e)
     updateHover (e); // Shift may have changed since the mouse last moved
     if (hoveredBite >= 0)
     {
-        if (onSelectBite != nullptr)
-            onSelectBite (hoveredBite);
-        return;
+        // Selected at once, so the same drag can move it. The editor follows on mouse-up.
+        if (hoveredBite != bite)
+        {
+            const auto chosen = hoveredBite;
+            setBite (chosen, allBites);
+            hoveredBite = chosen;
+            if (onSelectBite != nullptr)
+                onSelectBite (chosen);
+        }
+        dragging = Handle::range;
     }
-    dragging = handleFor (e);
+    else
+    {
+        dragging = handleFor (e);
+    }
+
     if (dragging == Handle::inCurve || dragging == Handle::outCurve)
         grabOffsetY = curveHandle (dragging)->y - e.position.y;
     if (dragging == Handle::range)
         rangeGrab = { plain (BiteField::start), plain (BiteField::end), xToNorm (e.position.x) };
-    beginGesture (dragging);
+
+    // A range only moves once the mouse has: a click on a bar just selects it
+    gestureOpen = dragging != Handle::none && dragging != Handle::range;
+    if (gestureOpen)
+        beginGesture (dragging);
 }
 
 void WaveformView::moveRange (double mouseNorm)
@@ -638,6 +660,14 @@ void WaveformView::mouseDrag (const juce::MouseEvent& e)
     const auto sample = processor.getSample();
     if (sample == nullptr || dragging == Handle::none)
         return;
+
+    if (! gestureOpen)
+    {
+        if (e.getDistanceFromDragStart() < 4)
+            return;
+        beginGesture (dragging);
+        gestureOpen = true;
+    }
 
     using namespace chomp::param;
     const auto n = (float) juce::jlimit (0.0, 1.0, xToNorm (e.position.x));
@@ -672,14 +702,19 @@ void WaveformView::mouseDrag (const juce::MouseEvent& e)
 
 void WaveformView::mouseUp (const juce::MouseEvent&)
 {
-    endGesture (dragging);
+    if (gestureOpen)
+        endGesture (dragging);
+    gestureOpen = false;
     dragging = Handle::none;
 }
 
 void WaveformView::mouseDoubleClick (const juce::MouseEvent& e)
 {
-    if (biteBarAt (e.position) >= 0)
+    if (const auto index = biteBarAt (e.position); index >= 0)
+    {
+        zoomToBite (index);
         return;
+    }
 
     // On a curve handle: back to linear. The second mouseDown has opened the gesture.
     if (dragging == Handle::inCurve || dragging == Handle::outCurve)
@@ -694,6 +729,26 @@ void WaveformView::mouseDoubleClick (const juce::MouseEvent& e)
     repaint();
 }
 
+double WaveformView::minViewSpan() const
+{
+    const auto sample = processor.getSample();
+    return sample != nullptr ? juce::jmin (1.0, 64.0 / juce::jmax (1, sample->getLength())) : 1.0;
+}
+
+// The bite with a margin of 15 % of its length on each side, so it is clear what is being
+// shown. At the edges of the sample the view shifts instead of losing the margin there.
+void WaveformView::zoomToBite (int index)
+{
+    const auto s = plain (chomp::param::biteId (index, BiteField::start));
+    const auto e = plain (chomp::param::biteId (index, BiteField::end));
+    const double first = juce::jmin (s, e), last = juce::jmax (s, e); // automation may cross them
+    const auto length = last - first;
+    const auto span = juce::jlimit (minViewSpan(), 1.0, length * 1.3);
+    viewStart = juce::jlimit (0.0, 1.0 - span, (first + last) * 0.5 - span * 0.5);
+    viewEnd = viewStart + span;
+    repaint();
+}
+
 void WaveformView::zoomAround (double anchor, double factor)
 {
     const auto sample = processor.getSample();
@@ -701,8 +756,7 @@ void WaveformView::zoomAround (double anchor, double factor)
         return;
 
     const auto span = viewEnd - viewStart;
-    const auto minSpan = juce::jmin (1.0, 64.0 / juce::jmax (1, sample->getLength()));
-    const auto newSpan = juce::jlimit (minSpan, 1.0, span * factor);
+    const auto newSpan = juce::jlimit (minViewSpan(), 1.0, span * factor);
 
     auto newStart = anchor - (anchor - viewStart) * (newSpan / span);
     newStart = juce::jlimit (0.0, 1.0 - newSpan, newStart);
