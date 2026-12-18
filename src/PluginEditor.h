@@ -77,7 +77,7 @@ private:
 
     // Under the waveform: numbers for the handles drawn on it
     using Look = ValueField::Look;
-    Field startField { "Start", Look::plainLeft }, fadeInField { "Fade in", Look::plainLeft },
+    Field startField { "Start", Look::plainLeft }, startRangeField { "Range", Look::plainLeft }, fadeInField { "Fade in", Look::plainLeft },
           inCurveField { "Curve", Look::plainLeft }, outCurveField { "Curve", Look::plainRight },
           biteGainField { "Gain", Look::plainLeft }, biteTuneField { "Tune", Look::plainLeft },
           fadeOutField { "Fade out", Look::plainRight }, endField { "End", Look::plainRight };

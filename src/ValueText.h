@@ -42,6 +42,24 @@ inline Format milliseconds()
              } };
 }
 
+// A length normalised to the sample, shown as time. As a percentage when there is no sample.
+inline Format sampleTime (std::function<double()> sampleLengthMs)
+{
+    return { [sampleLengthMs] (double v)
+             {
+                 const auto lengthMs = sampleLengthMs();
+                 return lengthMs > 0.0 ? time (v * lengthMs) : juce::String (v * 100.0, 1) + " %";
+             },
+             [sampleLengthMs] (const juce::String& t)
+             {
+                 const auto lengthMs = sampleLengthMs();
+                 if (lengthMs <= 0.0 || t.contains ("%"))
+                     return t.getDoubleValue() / 100.0;
+                 const auto seconds = t.containsIgnoreCase ("s") && ! t.containsIgnoreCase ("ms");
+                 return t.getDoubleValue() * (seconds ? 1000.0 : 1.0) / lengthMs;
+             } };
+}
+
 inline Format percent (int decimals)
 {
     return { [decimals] (double v)

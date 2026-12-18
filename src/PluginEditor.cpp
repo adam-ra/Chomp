@@ -123,8 +123,8 @@ ChompEditor::ChompEditor (ChompProcessor& p)
     updateBites();
 
     setResizable (true, true);
-    setResizeLimits (790, 420, 2400, 1400);
-    setSize (820, 470);
+    setResizeLimits (840, 420, 2400, 1400); // the readouts row needs 840 in bites mode
+    setSize (860, 470);
 
     processor.takeOutputPeak(); // forget what happened while the editor was closed
     startTimerHz (30);
@@ -177,6 +177,11 @@ void ChompEditor::attachBite (int bite)
         setUp (f, chomp::param::biteId (bite, field), title, std::move (format));
     };
     set (startField, BiteField::start, "Start", valuetext::percent (1));
+    set (startRangeField, BiteField::startRange, "Start range", valuetext::sampleTime ([this]
+    {
+        const auto sample = processor.getSample();
+        return sample != nullptr ? sample->getLengthSeconds() * 1000.0 : 0.0;
+    }));
     set (fadeInField, BiteField::fadeIn, "Fade in", valuetext::milliseconds());
     set (inCurveField, BiteField::fadeInCurve, "Fade in curve", valuetext::signedNumber (2));
     set (biteGainField, BiteField::gain, "Bite gain", valuetext::signedNumber (1, " dB"));
@@ -189,6 +194,8 @@ void ChompEditor::attachBite (int bite)
     endField.slider.setDoubleClickReturnValue (true, 1.0);
     // Latched at note-on, which is not obvious when nothing changes mid-note
     startField.slider.setTooltip ("Applies from the next note");
+    startRangeField.slider.setTooltip ("Each note starts somewhere between the start and this much later, "
+                                       "at random. Applies from the next note");
     attachedBite = bite;
 }
 
@@ -308,7 +315,8 @@ void ChompEditor::resized()
     waveform.setBounds (area);
 
     auto row = readouts.reduced (10, 2);
-    startField.slider.setBounds (row.removeFromLeft (88));
+    startField.slider.setBounds (row.removeFromLeft (84));
+    startRangeField.slider.setBounds (row.removeFromLeft (84));
     fadeInField.slider.setBounds (row.removeFromLeft (100));
     inCurveField.slider.setBounds (row.removeFromLeft (84));
     endField.slider.setBounds (row.removeFromRight (84));
@@ -444,6 +452,8 @@ void ChompEditor::timerCallback()
         sampleName = name;
         sampleLength = length;
         repaint (header);
+        startRangeField.slider.updateText(); // shown in time, which depends on the sample
+        startRangeField.slider.repaint();
     }
     waveform.repaint(); // follows automation and the playhead
     decayStrip.repaint();

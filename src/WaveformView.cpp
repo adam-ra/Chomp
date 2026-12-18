@@ -94,6 +94,7 @@ juce::RangedAudioParameter* WaveformView::parameterFor (Handle h) const
         case Handle::fadeOut: return get (BiteField::fadeOut);
         case Handle::inCurve:  return get (BiteField::fadeInCurve);
         case Handle::outCurve: return get (BiteField::fadeOutCurve);
+        case Handle::startRange: return get (BiteField::startRange);
         case Handle::range:
         case Handle::none:    break;
     }
@@ -140,7 +141,14 @@ WaveformView::Region WaveformView::region() const
     const double e = juce::jmax (s + SamplerEngine::minRegionMs * toNorm, (double) plain (BiteField::end));
     const auto fades = SamplerEngine::fitFades (plain (BiteField::fadeIn) * toNorm, plain (BiteField::fadeOut) * toNorm, e - s,
                                                 SamplerEngine::minEdgeFadeMs * toNorm);
-    return { s, e, fades.in, fades.out };
+    const auto latest = juce::jlimit (s, juce::jmax (s, e - SamplerEngine::minRegionMs * toNorm),
+                                      s + (double) plain (BiteField::startRange));
+    return { s, e, fades.in, fades.out, latest };
+}
+
+float WaveformView::startRangeGripX (const Region& r) const noexcept
+{
+    return juce::jmax (normToX (r.latestStart), normToX (r.start) + flagSize + 4.0f);
 }
 
 float WaveformView::fadeGain (const Region& r, double n) const
@@ -280,6 +288,8 @@ WaveformView::Handle WaveformView::hitTestHandle (juce::Point<float> pos) const
     // the way down: all stay reachable when a fade is zero and its square sits on the marker.
     if (pos.y < flagSize)
     {
+        // Past the tip of the start flag, so that both stay reachable when there is no range
+        if (std::abs (pos.x - startRangeGripX (r)) <= 4.0f && pos.x < xe - flagSize) return Handle::startRange;
         if (pos.x >= xs - tolerance && pos.x <= xs + flagSize) return Handle::start;
         if (pos.x >= xe - flagSize && pos.x <= xe + tolerance) return Handle::end;
     }
@@ -524,6 +534,35 @@ void WaveformView::drawHandles (juce::Graphics& g) const
         g.fillPath (flag);
     }
 
+    // Start range: a bracket along the top from the start flag, a handle at its end, and
+    // while it is in use, a dim line where the latest start is. With no range, the handle
+    // appears only while the mouse is near the start marker.
+    {
+        const auto xs = normToX (r.start), xr = normToX (r.latestStart), grip = startRangeGripX (r);
+        const auto hot = isHot (Handle::startRange);
+        const auto hasRange = r.latestStart > r.start;
+        if (hasRange)
+        {
+            g.setColour (colours::accent.withAlpha (0.22f));
+            g.fillRect (xs, 0.0f, xr - xs, flagSize);
+            g.setColour (colours::accent);
+            g.fillRect (xs, 0.0f, xr - xs, 2.0f);
+            if (hot)
+            {
+                g.setColour (colours::accent.withAlpha (0.5f));
+                g.fillRect (xr - 0.5f, 0.0f, 1.0f, height);
+            }
+        }
+        if (hasRange || hot || isHot (Handle::start))
+        {
+            g.setColour (hasRange || hot ? colours::accent : colours::accent.withAlpha (0.5f));
+            const auto width = hot ? 3.0f : 2.0f;
+            g.fillRect (grip - width * 0.5f, 0.0f, width, flagSize + 1.0f);
+            if (grip > xr + 1.0f && hasRange) // a range too short to hold the handle
+                g.fillRect (xr, 0.0f, grip - xr, 2.0f);
+        }
+    }
+
     // Fade lengths
     for (auto [n, h] : { std::pair { r.start + r.fadeIn, Handle::fadeIn }, std::pair { r.end - r.fadeOut, Handle::fadeOut } })
     {
@@ -562,6 +601,8 @@ juce::String WaveformView::getTooltip()
         return {};
     if (hovered == Handle::start || hovered == Handle::end)
         return "Shift-drag to move start and end together";
+    if (hovered == Handle::startRange)
+        return "Start range: each note starts somewhere in it, at random. Applies from the next note";
     if (hoveredBite >= 0)
         return allBites ? "Click to select, drag to move, double-click to zoom in"
                         : "Drag to move, double-click to zoom in";
@@ -621,6 +662,8 @@ void WaveformView::mouseDown (const juce::MouseEvent& e)
 
     if (dragging == Handle::inCurve || dragging == Handle::outCurve)
         grabOffsetY = curveHandle (dragging)->y - e.position.y;
+    if (dragging == Handle::startRange)
+        grabOffsetX = normToX (region().latestStart) - e.position.x;
     if (dragging == Handle::range)
         rangeGrab = { plain (BiteField::start), plain (BiteField::end), xToNorm (e.position.x) };
 
@@ -683,6 +726,12 @@ void WaveformView::mouseDrag (const juce::MouseEvent& e)
         case Handle::end:     setPlain (p, juce::jlimit (0.0f, 1.0f, juce::jmax (n, s + shortest))); break;
         case Handle::fadeIn:  setPlain (p, juce::jmax (0.0f, n - s) * lenMs); break;
         case Handle::fadeOut: setPlain (p, juce::jmax (0.0f, en - n) * lenMs); break;
+        case Handle::startRange:
+        {
+            const auto latest = (float) xToNorm (e.position.x + grabOffsetX);
+            setPlain (p, juce::jlimit (0.0f, juce::jmax (0.0f, en - s), latest - s));
+            break;
+        }
         case Handle::inCurve:
         case Handle::outCurve:
         {

@@ -16,6 +16,8 @@ void SamplerEngine::reset()
 {
     for (auto& v : voices)
         stopVoice (v);
+    lastSlot.fill (-1);
+    wasPlaying = false;
     displayPosition.store (-1.0);
     soundingBites.store (0);
 }
@@ -69,6 +71,45 @@ SamplerEngine::Fades SamplerEngine::fitFades (double fadeIn, double fadeOut, dou
     return { edge + extraIn * scale, edge + extraOut * scale };
 }
 
+juce::uint64 SamplerEngine::mix (juce::uint64 key) noexcept
+{
+    auto z = key + 0x9e3779b97f4a7c15ull;
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+    return z ^ (z >> 31);
+}
+
+// Low bits choose the slot, high bits the place inside it. With a previous slot, one of
+// the other slots is chosen, all equally likely, so the start always moves on.
+SamplerEngine::StartPick SamplerEngine::pickStart (juce::uint64 random, int previousSlot, double span) noexcept
+{
+    const auto n = (juce::uint64) numStartSlots;
+    const auto slot = previousSlot < 0 || previousSlot >= numStartSlots
+                        ? (int) (random % n)
+                        : (int) (((juce::uint64) previousSlot + 1 + random % (n - 1)) % n);
+    const auto within = (double) (random >> 32) / 4294967296.0; // [0, 1)
+    return { (slot + within) / (double) n * juce::jmax (0.0, span), slot };
+}
+
+// While the transport plays, the random value comes from where the note is in the song,
+// so a render sounds like the playback before it. Rounded to 1/3840 of a quarter note:
+// fine enough for any grid, coarse enough that rounding errors in the host's position do
+// not change it. Stopped, the notes just take the next value of a counter.
+juce::uint64 SamplerEngine::randomForNote (int note, int bite, int offset) noexcept
+{
+    const auto who = (juce::uint64) (bite * 128 + note);
+    const auto& t = transportNow;
+    if (t.playing && t.ppq.has_value())
+    {
+        const auto ppq = *t.ppq + (double) offset / hostRate * t.bpm / 60.0;
+        const auto tick = (juce::uint64) (juce::int64) std::llround (ppq * 3840.0);
+        return mix (mix (tick) ^ (who << 1));
+    }
+    if (t.playing && t.samples.has_value())
+        return mix (mix ((juce::uint64) (*t.samples + offset)) ^ (who << 1 | 1));
+    return mix (++liveCounter ^ 0x5bd1e995ull);
+}
+
 void SamplerEngine::stopVoice (Voice& v) noexcept
 {
     v.active = false;
@@ -86,9 +127,16 @@ void SamplerEngine::stopVoice (Voice& v) noexcept
 }
 
 void SamplerEngine::process (juce::AudioBuffer<float>& output, const juce::MidiBuffer& midi,
-                             const EngineParams& params, const SampleData::Ptr& sample)
+                             const EngineParams& params, const SampleData::Ptr& sample,
+                             const TransportInfo& transport)
 {
     output.clear();
+
+    // A new run of the song: forget the slots of the last run, so that it plays as before
+    transportNow = transport;
+    if (transport.playing && ! wasPlaying)
+        lastSlot.fill (-1);
+    wasPlaying = transport.playing;
     outputGain.setTargetValue (juce::Decibels::decibelsToGain (params.gainDb, -100.0f));
 
     for (auto& v : voices)
@@ -110,7 +158,7 @@ void SamplerEngine::process (juce::AudioBuffer<float>& output, const juce::MidiB
             render (output, cursor, when - cursor, params);
             cursor = when;
         }
-        handleMidi (metadata.getMessage(), params, sample);
+        handleMidi (metadata.getMessage(), when, params, sample);
     }
 
     if (cursor < total)
@@ -149,17 +197,19 @@ void SamplerEngine::updatePeak (const juce::AudioBuffer<float>& output) noexcept
     }
 }
 
-void SamplerEngine::handleMidi (const juce::MidiMessage& m, const EngineParams& params, const SampleData::Ptr& sample)
+void SamplerEngine::handleMidi (const juce::MidiMessage& m, int offset, const EngineParams& params,
+                                const SampleData::Ptr& sample)
 {
     if (m.isNoteOn())
-        startNote (m.getNoteNumber(), m.getFloatVelocity(), params, sample);
+        startNote (m.getNoteNumber(), m.getFloatVelocity(), offset, params, sample);
     else if (m.isNoteOff())
         stopNote (m.getNoteNumber(), params);
     else if (m.isAllNotesOff() || m.isAllSoundOff())
         chokeAll();
 }
 
-void SamplerEngine::startNote (int note, float velocity, const EngineParams& params, const SampleData::Ptr& sample)
+void SamplerEngine::startNote (int note, float velocity, int offset, const EngineParams& params,
+                               const SampleData::Ptr& sample)
 {
     if (sample == nullptr || sample->getLength() < 2)
         return;
@@ -229,8 +279,24 @@ void SamplerEngine::startNote (int note, float velocity, const EngineParams& par
 
     // Start is latched at note-on (hardware-sampler semantics). End, fades and
     // pitch are read continuously, so automating them affects sounding notes.
+    // With a start range, the start moves forward by a random amount, never so far that
+    // less than the shortest region is left before the end. The fade-in moves with it.
+    const auto& b = params.bites[(size_t) bite];
     const auto lastFrame = (double) (sample->getLength() - 1);
-    v.regionStart = juce::jlimit (0.0, lastFrame, (double) params.bites[(size_t) bite].startNorm * lastFrame);
+    v.regionStart = juce::jlimit (0.0, lastFrame, (double) b.startNorm * lastFrame);
+    if (b.startRangeNorm > 0.0f)
+    {
+        const auto endFrame = juce::jlimit (0.0, lastFrame, (double) b.endNorm * lastFrame);
+        const auto latest = juce::jmin (v.regionStart + (double) b.startRangeNorm * lastFrame,
+                                        endFrame - minRegionMs * 0.001 * sample->sampleRate);
+        if (latest > v.regionStart)
+        {
+            const auto pick = pickStart (randomForNote (note, bite, offset), lastSlot[(size_t) bite],
+                                         latest - v.regionStart);
+            v.regionStart += pick.offset;
+            lastSlot[(size_t) bite] = pick.slot;
+        }
+    }
     v.position = v.regionStart;
     updateIncrement (v, params);
 }

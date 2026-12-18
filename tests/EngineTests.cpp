@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include <numbers>
+#include <vector>
 
 namespace
 {
@@ -39,6 +40,32 @@ juce::AudioBuffer<float> render (SamplerEngine& engine, const EngineParams& p, c
     juce::AudioBuffer<float> out (2, numSamples);
     engine.process (out, midi, p, s);
     return out;
+}
+
+// A rising line from 0 to 1, so the level of the output says where in the sample it is
+SampleData::Ptr makeRamp (double seconds)
+{
+    SampleData::Ptr s = new SampleData();
+    const auto n = (int) (seconds * rate);
+    s->audio.setSize (1, n);
+    s->sampleRate = rate;
+    s->name = "ramp";
+    for (int i = 0; i < n; ++i)
+        s->audio.setSample (0, i, (float) i / (float) (n - 1));
+    return s;
+}
+
+// Plays one note at the start of a block and says at which frame of the ramp it started.
+// Read after the choke time, so a previous note has faded out by then.
+double startFrame (SamplerEngine& engine, const EngineParams& p, const SampleData::Ptr& ramp,
+                   const TransportInfo& transport = {}, int offset = 0)
+{
+    constexpr int readAt = 300;
+    juce::MidiBuffer midi;
+    midi.addEvent (juce::MidiMessage::noteOn (1, 60, 1.0f), offset);
+    juce::AudioBuffer<float> out (2, offset + readAt + 1);
+    engine.process (out, midi, p, ramp, transport);
+    return out.getSample (0, offset + readAt) / centreGain * (ramp->getLength() - 1) - readAt;
 }
 
 float maxStep (const juce::AudioBuffer<float>& b)
@@ -437,6 +464,120 @@ int main()
                             * (float) std::sin (2.0 * std::numbers::pi * 220.0 * (0.25 * (sine->getLength() - 1) + at) / rate);
         check (std::abs (joined.getSample (0, at) - expected) < 0.02f, "switching the keys mode does not affect a sounding bite");
         check (peakAfter (joined, 4 * block + 260) == 0.0f, "clearing a sounding bite fades it out");
+    }
+
+    // Start range: each note starts somewhere in [start, start + range], never twice in a
+    // row in the same quarter of it
+    {
+        const auto ramp = makeRamp (1.0);
+        const auto lastFrame = (double) (ramp->getLength() - 1);
+        SamplerEngine engine;
+        engine.prepare (rate, 1024);
+        EngineParams p;
+        p.bites[0].startNorm = 0.2f;
+        p.bites[0].startRangeNorm = 0.2f;
+
+        const auto first = 0.2 * lastFrame, span = 0.2 * lastFrame;
+        bool inside = true, movesOn = true;
+        double lowest = 1.0e9, highest = -1.0;
+        int previous = -1;
+        for (int i = 0; i < 64; ++i)
+        {
+            const auto at = startFrame (engine, p, ramp);
+            inside = inside && at > first - 2.0 && at < first + span + 2.0;
+            const auto slot = juce::jlimit (0, SamplerEngine::numStartSlots - 1,
+                                            (int) ((at - first) / span * SamplerEngine::numStartSlots));
+            movesOn = movesOn && slot != previous;
+            previous = slot;
+            lowest = std::min (lowest, at);
+            highest = std::max (highest, at);
+        }
+        check (inside, "start range: notes start inside the range");
+        check (highest - lowest > 0.7 * span, "...spread over the whole of it");
+        check (movesOn, "...and never in the same slot twice in a row");
+
+        p.bites[0].startRangeNorm = 0.0f;
+        check (std::abs (startFrame (engine, p, ramp) - first) < 2.0, "no start range: notes start at the start");
+
+        // The end limits the range: at least the shortest region is left
+        p.bites[0].startNorm = 0.5f;
+        p.bites[0].startRangeNorm = 0.5f;
+        p.bites[0].endNorm = 0.6f;
+        bool beforeEnd = true;
+        for (int i = 0; i < 32; ++i)
+            beforeEnd = beforeEnd && startFrame (engine, p, ramp) < 0.6 * lastFrame - SamplerEngine::minRegionMs * 48.0 + 2.0;
+        check (beforeEnd, "the start range stops before the end marker");
+
+        bool skipsPrevious = true;
+        for (juce::uint64 r = 0; r < 1000; ++r)
+            skipsPrevious = skipsPrevious && SamplerEngine::pickStart (SamplerEngine::mix (r), (int) (r % 4), 1.0).slot != (int) (r % 4);
+        check (skipsPrevious, "pickStart never repeats the previous slot");
+    }
+
+    // Start range while the song plays: the same notes start in the same places every time,
+    // wherever the block boundaries fall
+    {
+        const auto ramp = makeRamp (1.0);
+        EngineParams p;
+        p.bites[0].startNorm = 0.1f;
+        p.bites[0].startRangeNorm = 0.5f;
+
+        auto playSong = [&]
+        {
+            SamplerEngine engine;
+            engine.prepare (rate, 1024);
+            std::vector<double> starts;
+            for (int beat = 0; beat < 8; ++beat)
+            {
+                TransportInfo t;
+                t.playing = true;
+                t.bpm = 120.0;
+                t.ppq = (double) beat;
+                starts.push_back (startFrame (engine, p, ramp, t));
+            }
+            return starts;
+        };
+        const auto once = playSong();
+        check (once == playSong(), "start range: a song plays the same every time");
+
+        bool differ = false;
+        for (size_t i = 1; i < once.size(); ++i)
+            differ = differ || std::abs (once[i] - once[0]) > 10.0;
+        check (differ, "...with different starts for different notes");
+
+        // One beat at 120 bpm is 24000 samples: half a beat into a block is the same place
+        // in the song as the start of the next one
+        auto single = [&] (double ppq, int offset)
+        {
+            SamplerEngine engine;
+            engine.prepare (rate, 16384);
+            TransportInfo t;
+            t.playing = true;
+            t.ppq = ppq;
+            return startFrame (engine, p, ramp, t, offset);
+        };
+        check (std::abs (single (3.0, 0) - single (2.5, 12000)) < 1.0e-3,
+               "...wherever the note falls in a block");
+
+        // A stopped transport gives each note a new start
+        SamplerEngine engine;
+        engine.prepare (rate, 1024);
+        const auto a = startFrame (engine, p, ramp), b = startFrame (engine, p, ramp);
+        check (std::abs (a - b) > 10.0, "playing live, each note gets a new start");
+    }
+
+    // A random start in the middle of a waveform must not click, even without a fade-in
+    {
+        SamplerEngine engine;
+        engine.prepare (rate, 8192);
+        EngineParams p;
+        p.maxVoices = 1;
+        p.bites[0].startNorm = 0.1f;
+        p.bites[0].startRangeNorm = 0.3f;
+        juce::MidiBuffer midi;
+        for (int i = 0; i < 8; ++i)
+            midi.addEvent (juce::MidiMessage::noteOn (1, 60, 1.0f), 37 + i * 1013);
+        check (maxStep (render (engine, p, sine, midi, 8192)) < 0.08f, "random starts are click-free");
     }
 
     std::printf ("\n%d failure(s)\n", failures);

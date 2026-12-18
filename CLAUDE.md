@@ -54,7 +54,7 @@ cmake --build build/dev --target Chomp_validate        # installed pluginval, st
 | `src/PluginProcessor.*` | APVTS, sample hand-over between threads, state save/restore |
 | `src/PluginEditor.*` | Layout (header, waveform, readouts, decay, panels), load button, drag and drop |
 | `src/BiteTabs.*` | Tabs C to B above the waveform: select, place and clear bites |
-| `src/WaveformView.*` | Waveform, bite bars (select, move, zoom to), draggable start/end/fade/curve handles, zoom |
+| `src/WaveformView.*` | Waveform, bite bars (select, move, zoom to), draggable start/range/end/fade/curve handles, zoom |
 | `src/ValueField.*` | Draggable number with a caption (double-click resets, right-click to type) |
 | `src/ValueText.h` | How the editor formats values and parses typed ones |
 | `src/ChompLookAndFeel.*` | Flat knobs and buttons, the editor font |
@@ -83,7 +83,7 @@ cmake --build build/dev --target Chomp_validate        # installed pluginval, st
 ## Engine semantics (decided, keep consistent)
 
 - **Bites** are seven regions of the sample, named after the white keys C to B. Each has its own start, end,
-  fades, curves, gain and tune; everything else is global. They may overlap.
+  start range, fades, curves, gain and tune; everything else is global. They may overlap.
 - **Keys** has three modes. Pitch: bite C, key-tracked from the root note. Fixed: bite C at one pitch on
   every key. Bites: each white key plays its own bite in any octave, at a pitch that does not depend on
   the octave; black keys and bites that are not placed are silent and do not choke anything.
@@ -95,6 +95,14 @@ cmake --build build/dev --target Chomp_validate        # installed pluginval, st
 - Start is **latched at note-on**: moving it never rewinds or jumps a sounding note, it only affects
   the next note. End, fades, curves, pitch and gain are read **every block**, so automating them
   affects sounding notes.
+- **Start range** (per bite, version 2 parameters, listed after all the others): each note starts at a
+  random point in `[start, start + range]`, limited to `end - minRegionMs`. Normalised to the whole sample
+  like start, so it moves with the bite; latched at note-on like start. The fade-in is measured from the
+  random start. The range is cut into `numStartSlots` (4) and a note never uses the same slot as the
+  previous note of its bite. While the transport plays, the random value is a hash of the note's song
+  position (ppq rounded to 1/3840, else samples), note and bite, and the slot memory resets when playback
+  starts: a song renders like its playback. Stopped, a counter is used instead. In FL's pattern mode the
+  position repeats with the loop, so a looped pattern repeats its starts. Range 0 = the old behaviour.
 - If the end marker moves behind the playhead of a sounding note, that voice holds its current level
   and fades out over `chokeMs`, like a stolen voice. A voice that reaches the end naturally (walking
   through its fade-out) just stops. Both cases are covered in `tests/EngineTests.cpp`.
@@ -141,7 +149,11 @@ cmake --build build/dev --target Chomp_validate        # installed pluginval, st
   the marker flags.
 - The fade envelope line is dimmer than the start and end markers, and a fade lights up while its handles
   are in use. The green wave shrinks along the fades; what they take away is grey.
-- Latched controls (start, pan) say so in a tooltip only.
+- The start range is a thin green bracket along the top of the waveform from the start flag, with a
+  handle at its end; with no range, the handle shows next to the start flag only while the mouse is near
+  the start marker. A dim line marks the latest start while the handle is in use. No shading of the wave
+  and only one fade-in, drawn from the start. The Range field next to Start shows it as time.
+- Latched controls (start, start range, pan) say so in a tooltip only.
 - Controls without effect in the current mode (release in one-shot, root note outside Pitch mode, decay when off) are dimmed but
   stay editable.
 

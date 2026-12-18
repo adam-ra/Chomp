@@ -3,6 +3,7 @@
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <atomic>
 #include <array>
+#include <optional>
 
 #include "Parameters.h"
 #include "Resampler.h"
@@ -16,6 +17,7 @@ struct BiteParams
     float fadeInCurve = 0.0f, fadeOutCurve = 0.0f;
     float gainDb = 0.0f;
     float tune = 0.0f; // semitones
+    float startRangeNorm = 0.0f; // each note starts somewhere in [start, start + range]
 };
 
 // Plain snapshot of the parameter values, read once per block by the processor.
@@ -38,6 +40,17 @@ struct EngineParams
     float decayMs = 300.0f; // already resolved with chomp::param::decayTimeMs
 };
 
+// Where the host's transport is at the start of a block. Only used to choose the random
+// starts, so that the same note in a song starts in the same place every time it is played
+// or rendered. ppq is preferred to samples: it survives a tempo change.
+struct TransportInfo
+{
+    bool playing = false;
+    std::optional<double> ppq;          // quarter notes at the first sample of the block
+    double bpm = 120.0;
+    std::optional<juce::int64> samples; // timeline position in samples, if there is no ppq
+};
+
 // Voice handling and rendering. Everything here runs on the audio thread and
 // must not allocate, lock or do I/O.
 //
@@ -52,11 +65,26 @@ public:
     static constexpr double minEdgeFadeMs = 0.5;  // always-on anti-click fade at region edges
     static constexpr double minRegionMs = 1.0;
 
+    // The start range is cut into this many slots, and a note never starts in the same
+    // slot as the previous note of its bite: pure chance often repeats a start closely
+    // enough to sound like the same hit twice.
+    static constexpr int numStartSlots = 4;
+
     void prepare (double hostSampleRate, int maxBlockSize);
     void reset();
 
     void process (juce::AudioBuffer<float>& output, const juce::MidiBuffer& midi,
-                  const EngineParams& params, const SampleData::Ptr& sample);
+                  const EngineParams& params, const SampleData::Ptr& sample,
+                  const TransportInfo& transport = {});
+
+    // Where a note starts, in source frames from the start of the region, for a random
+    // value `random` (64 bits) and the previous slot of the bite (-1 = none). Returns the
+    // offset and the slot used. `span` = how far the start may move.
+    struct StartPick { double offset; int slot; };
+    static StartPick pickStart (juce::uint64 random, int previousSlot, double span) noexcept;
+
+    // A well-mixed 64-bit value from any key (splitmix64).
+    static juce::uint64 mix (juce::uint64 key) noexcept;
 
     // Normalised position (0..1) of the most recent sounding voice, or -1. For the GUI.
     double getDisplayPosition() const noexcept { return displayPosition.load (std::memory_order_relaxed); }
@@ -105,8 +133,9 @@ private:
         juce::uint64 age = 0;
     };
 
-    void handleMidi (const juce::MidiMessage& m, const EngineParams& params, const SampleData::Ptr& sample);
-    void startNote (int note, float velocity, const EngineParams& params, const SampleData::Ptr& sample);
+    void handleMidi (const juce::MidiMessage& m, int offset, const EngineParams& params, const SampleData::Ptr& sample);
+    void startNote (int note, float velocity, int offset, const EngineParams& params, const SampleData::Ptr& sample);
+    juce::uint64 randomForNote (int note, int bite, int offset) noexcept;
     void stopNote (int note, const EngineParams& params);
     void chokeAll();
     void render (juce::AudioBuffer<float>& out, int startSample, int numSamples, const EngineParams& params);
@@ -121,6 +150,13 @@ private:
     juce::SmoothedValue<float> outputGain { 1.0f };
     double hostRate = 44100.0;
     juce::uint64 noteCounter = 0;
+
+    // Random starts: the transport of the current block, the slot of the last note of each
+    // bite, and a counter for when the transport is stopped (playing live).
+    TransportInfo transportNow;
+    bool wasPlaying = false;
+    std::array<int, chomp::param::numBites> lastSlot = [] { std::array<int, chomp::param::numBites> a; a.fill (-1); return a; }();
+    juce::uint64 liveCounter = 0;
     std::atomic<double> displayPosition { -1.0 };
     std::atomic<juce::uint32> soundingBites { 0 };
     std::atomic<float> peak { 0.0f };

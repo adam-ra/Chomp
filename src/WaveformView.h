@@ -15,6 +15,9 @@ class ChompProcessor;
 // Only what can be heard is in colour: the fades shrink the coloured wave, the rest is grey.
 // Shows the handles of one bite. Below the waveform, a bar per bite moves its start and end
 // together (so does Shift-dragging either marker), and double-clicking it zooms to the bite.
+// A thin bracket along the top edge, from the start flag to a small handle, is the start
+// range: each note starts somewhere in it. With no range, the handle shows next to the
+// start flag while the mouse is near it.
 // When the keys play bites, the bars are labelled and stacked where bites overlap, clicking
 // one selects its bite, and the other bites show as dim lines. Otherwise there is only the
 // bar of bite C, without a label.
@@ -48,7 +51,9 @@ public:
     juce::String getTooltip() override;
 
 private:
-    enum class Handle { none, start, end, fadeIn, fadeOut, inCurve, outCurve, range };
+    // range = the bar under the waveform that moves the whole bite; startRange = the handle
+    // of the start range
+    enum class Handle { none, start, end, fadeIn, fadeOut, inCurve, outCurve, range, startRange };
 
     Handle hitTestHandle (juce::Point<float> pos) const;
     Handle handleFor (const juce::MouseEvent& e) const; // hit test plus the Shift key
@@ -74,7 +79,8 @@ private:
     void drawEnvelope (juce::Graphics& g, juce::Rectangle<float> area) const;
 
     // Playback region and fade lengths, all normalised to the sample, fitted as the engine does.
-    struct Region { double start, end, fadeIn, fadeOut; };
+    // latestStart: the end of the start range, limited as the engine limits it.
+    struct Region { double start, end, fadeIn, fadeOut, latestStart; };
     Region region() const;
     float fadeGain (const Region& r, double n) const; // level at a position inside the region
 
@@ -91,6 +97,8 @@ private:
     int biteBarAt (juce::Point<float> pos) const; // -1 = none; the selected bite comes first
 
     float levelToY (float level) const noexcept;
+    // Where the start range handle is grabbed: at the end of the range, but never on the flag
+    float startRangeGripX (const Region& r) const noexcept;
     // Where the curve handle sits, or nothing if the fade is too short on screen to hold one.
     std::optional<juce::Point<float>> curveHandle (Handle h) const;
 
@@ -107,6 +115,7 @@ private:
     Handle dragging = Handle::none, hovered = Handle::none;
 
     float grabOffsetY = 0.0f; // keeps a curve handle from jumping to the mouse when grabbed
+    float grabOffsetX = 0.0f; // the same for the start range handle, which sits beside its value when short
 
     // Where the range and the mouse were when the range was grabbed, normalised to the sample
     struct RangeGrab { double start, end, mouse; };

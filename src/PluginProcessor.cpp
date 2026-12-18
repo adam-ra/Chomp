@@ -84,6 +84,7 @@ EngineParams ChompProcessor::readParams() const noexcept
         b.fadeOutCurve = value (BiteField::fadeOutCurve);
         b.gainDb       = value (BiteField::gain);
         b.tune         = value (BiteField::tune);
+        b.startRangeNorm = value (BiteField::startRange);
     }
     return p;
 }
@@ -100,7 +101,20 @@ void ChompProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiB
             audioThreadSample = currentSample; // old one is still held by the pool
     }
 
-    engine.process (buffer, midi, readParams(), audioThreadSample);
+    // Where the song is, so that random starts come out the same in every playback
+    TransportInfo transport;
+    if (auto* playHead = getPlayHead())
+        if (const auto position = playHead->getPosition())
+        {
+            transport.playing = position->getIsPlaying();
+            transport.bpm = position->getBpm().orFallback (120.0);
+            if (const auto ppq = position->getPpqPosition())
+                transport.ppq = *ppq;
+            if (const auto samples = position->getTimeInSamples())
+                transport.samples = *samples;
+        }
+
+    engine.process (buffer, midi, readParams(), audioThreadSample, transport);
 }
 
 // ---------------------------------------------------------------------------

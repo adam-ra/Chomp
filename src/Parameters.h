@@ -25,15 +25,18 @@ inline constexpr auto decayShortest = "decayShortest";
 inline constexpr auto decayLongest  = "decayLongest";
 inline constexpr auto decayAmount   = "decayAmount";
 
+// Version hints: 1 = the first set, 2 = start range (added after projects existed).
 inline constexpr int version = 1;
+inline constexpr int versionStartRange = 2;
 
 // Bites: regions of the sample, named after the white keys that play them.
 inline constexpr int numBites = 7;
 inline constexpr std::array<const char*, numBites> biteNames { "C", "D", "E", "F", "G", "A", "B" };
 
-// What each bite has of its own. The order is also the order in the host's list.
-enum class BiteField { start, end, fadeIn, fadeInCurve, fadeOut, fadeOutCurve, gain, tune };
-inline constexpr int numBiteFields = 8;
+// What each bite has of its own. Start range came later, so hosts list it after all the
+// other bite settings (see createLayout).
+enum class BiteField { start, end, fadeIn, fadeInCurve, fadeOut, fadeOutCurve, gain, tune, startRange };
+inline constexpr int numBiteFields = 9;
 
 // Parameter ID of one setting of one bite, such as "biteCStart". From a table, because
 // the editor asks for these often while drawing.
@@ -42,7 +45,8 @@ inline const juce::String& biteId (int bite, BiteField field)
     static const auto ids = []
     {
         constexpr std::array<const char*, numBiteFields> suffixes { "Start", "End", "FadeIn", "FadeInCurve",
-                                                                    "FadeOut", "FadeOutCurve", "Gain", "Tune" };
+                                                                    "FadeOut", "FadeOutCurve", "Gain", "Tune",
+                                                                    "StartRange" };
         std::array<std::array<juce::String, numBiteFields>, numBites> table;
         for (size_t b = 0; b < table.size(); ++b)
             for (size_t f = 0; f < suffixes.size(); ++f)
@@ -119,10 +123,10 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
     auto bipolar = [] (float v, int) { return String (v, 2); };
 
     auto addFloat = [&] (const char* id, const char* name, NormalisableRange<float> range, float def,
-                         std::function<String (float, int)> toText)
+                         std::function<String (float, int)> toText, int versionHint = version)
     {
         layout.add (std::make_unique<AudioParameterFloat> (
-            ParameterID { id, version }, name, range, def,
+            ParameterID { id, versionHint }, name, range, def,
             AudioParameterFloatAttributes().withStringFromValueFunction (std::move (toText))));
     };
 
@@ -187,6 +191,15 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
         add (BiteField::gain, "Gain", { -24.0f, 24.0f }, 0.0f, [] (float v, int) { return String (v, 1) + " dB"; });
         add (BiteField::tune, "Tune", { -24.0f, 24.0f }, 0.0f, [] (float v, int) { return String (v, 2) + " st"; });
     }
+
+    // Added in version 2, after everything else, so the order of the older parameters
+    // stays as it was. Each note starts somewhere between start and start + range, at
+    // random. A length normalised to the whole sample like start and end, so it moves
+    // with the bite and keeps its place on the waveform when the bite is moved.
+    for (int bite = 0; bite < numBites; ++bite)
+        addFloat (biteId (bite, BiteField::startRange).toRawUTF8(),
+                  (String (biteNames[(size_t) bite]) + " Start Range").toRawUTF8(),
+                  { 0.0f, 1.0f }, 0.0f, pct, versionStartRange);
 
     return layout;
 }
